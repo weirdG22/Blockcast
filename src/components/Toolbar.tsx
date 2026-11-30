@@ -3,7 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { getEngine } from "@/lib/engine";
 import { fmtClock, fmtLufs, play, runAction, stop } from "@/state/actions";
 import { closeProject, commit, useEditor } from "@/state/store";
-import { Button, cx } from "./ui";
+import {
+  IconBack, IconExport, IconFit, IconKeyboard, IconLink, IconLoop, IconPlay, IconRedo, IconScissors, IconSkipEnd,
+  IconSkipStart, IconSliders, IconStop, IconTranscript, IconUndo, IconZoomIn, IconZoomOut,
+} from "./icons";
+import { Button } from "./ui";
 
 function Clock() {
   const ref = useRef<HTMLDivElement>(null);
@@ -113,47 +117,54 @@ export function Toolbar() {
   const undoLabel = useEditor((s) => s.past[s.past.length - 1]?.label);
   const redoLabel = useEditor((s) => s.future[0]?.label);
 
+  const icon = "w-8 px-0";
   return (
-    <div className="flex h-14 min-w-0 shrink-0 items-center gap-2 overflow-x-auto overflow-y-hidden border-b border-line bg-panel px-3 no-select [&>*]:shrink-0">
-      <Button variant="ghost" onClick={() => { stop(); void closeProject(); }} title="Back to projects">←</Button>
+    <div className="flex h-14 min-w-0 shrink-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden border-b border-line bg-panel px-3 no-select [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+      <Button variant="ghost" className={icon} onClick={() => { stop(); void closeProject(); }} title="Back to projects"><IconBack /></Button>
       <ProjectName />
-      <div className="mx-2 h-8 w-px bg-line" />
-      <Button variant="ghost" title="Skip to start (Home)" onClick={() => runAction("skipStart")}>⏮</Button>
-      <Button
-        variant="primary"
-        className="w-12"
-        title="Play / Stop (Space)"
-        onClick={() => (playing ? stop() : void play())}
-      >
-        {playing ? "■" : "▶"}
+      <div className="mx-1.5 h-8 w-px bg-line" />
+      <Button variant="ghost" className={icon} title="Skip to start (Home)" onClick={() => runAction("skipStart")}><IconSkipStart /></Button>
+      <Button variant="primary" className="w-12 px-0" title="Play / Stop (Space)" onClick={() => (playing ? stop() : void play())}>
+        {playing ? <IconStop /> : <IconPlay />}
       </Button>
-      <Button variant="ghost" title="Loop play (Shift+Space)" onClick={() => runAction("loopPlay")}>⟲</Button>
-      <Button variant="ghost" title="Skip to end (End)" onClick={() => runAction("skipEnd")}>⏭</Button>
+      <Button variant="ghost" className={icon} title="Loop play (Shift+Space)" onClick={() => runAction("loopPlay")}><IconLoop /></Button>
+      <Button variant="ghost" className={icon} title="Skip to end (End)" onClick={() => runAction("skipEnd")}><IconSkipEnd /></Button>
       <Clock />
       <Meters />
-      <div className="mx-2 h-8 w-px bg-line" />
-      <Button variant="ghost" disabled={!canUndo} title={`Undo ${undoLabel ?? ""} (Ctrl+Z)`} onClick={() => runAction("undo")}>↶</Button>
-      <Button variant="ghost" disabled={!canRedo} title={`Redo ${redoLabel ?? ""} (Ctrl+Y)`} onClick={() => runAction("redo")}>↷</Button>
+      <div className="mx-1.5 h-8 w-px bg-line" />
+      <Button variant="ghost" className={icon} disabled={!canUndo} title={`Undo ${undoLabel ?? ""} (Ctrl+Z)`} onClick={() => runAction("undo")}><IconUndo /></Button>
+      <Button variant="ghost" className={icon} disabled={!canRedo} title={`Redo ${redoLabel ?? ""} (Ctrl+Y)`} onClick={() => runAction("redo")}><IconRedo /></Button>
       <Button
         variant="toggle"
         active={syncLock}
         title="Sync-lock: cuts and ripple deletes apply to all tracks so multitrack stays aligned (Ctrl+Shift+Y)"
         onClick={() => runAction("toggleSyncLock")}
       >
-        🔗 Sync
+        <IconLink />
+        <span>Sync</span>
       </Button>
-      <Button variant="ghost" title="Zoom in (Ctrl+1)" onClick={() => runAction("zoomIn")}>＋</Button>
-      <Button variant="ghost" title="Zoom out (Ctrl+3)" onClick={() => runAction("zoomOut")}>－</Button>
-      <Button variant="ghost" title="Fit project (Ctrl+F)" onClick={() => runAction("zoomFit")}>⤢</Button>
+      <Button variant="ghost" className={icon} title="Zoom in (Ctrl+1)" onClick={() => runAction("zoomIn")}><IconZoomIn /></Button>
+      <Button variant="ghost" className={icon} title="Zoom out (Ctrl+3)" onClick={() => runAction("zoomOut")}><IconZoomOut /></Button>
+      <Button variant="ghost" className={icon} title="Fit project (Ctrl+F)" onClick={() => runAction("zoomFit")}><IconFit /></Button>
       <div className="flex-1" />
-      <Button title="Find dead air, breaths, bumps and filler words (Ctrl+Shift+C)" onClick={() => runAction("cleanup")}>✂ Clean up</Button>
-      <Button title="Balance voices and master to podcast loudness (Ctrl+Shift+M)" onClick={() => runAction("podcastMaster")}>
-        🎚 Podcast Master
-        {measured !== undefined && <span className={cx("ml-1 font-mono text-[11px]", "text-ok")}>{fmtLufs(measured)} LUFS</span>}
+      <Button title="Find dead air, breaths, bumps and filler words (Ctrl+Alt+C)" onClick={() => runAction("cleanup")}>
+        <IconScissors />
+        <span className="hidden xl:inline">Clean up</span>
       </Button>
-      <Button title="Transcript" onClick={() => useEditor.setState({ panel: "transcript", panelOpen: true })}>📝 Transcript</Button>
-      <Button variant="primary" title="Export (Ctrl+Shift+E)" onClick={() => runAction("export")}>Export</Button>
-      <Button variant="ghost" title="Keyboard shortcuts (?)" onClick={() => runAction("shortcuts")}>⌨</Button>
+      <Button title="Balance voices and master to podcast loudness (Ctrl+Shift+M)" onClick={() => runAction("podcastMaster")}>
+        <IconSliders />
+        <span className="hidden xl:inline">Podcast Master</span>
+        {measured !== undefined && <span className="rounded bg-ok/15 px-1.5 py-[3px] text-[11px] font-semibold leading-none tabular-nums text-ok">{fmtLufs(measured)} LUFS</span>}
+      </Button>
+      <Button title="Transcript" onClick={() => useEditor.setState({ panel: "transcript", panelOpen: true })}>
+        <IconTranscript />
+        <span className="hidden xl:inline">Transcript</span>
+      </Button>
+      <Button variant="primary" title="Export (Ctrl+Shift+E)" onClick={() => runAction("export")}>
+        <IconExport />
+        <span>Export</span>
+      </Button>
+      <Button variant="ghost" className={icon} title="Keyboard shortcuts (?)" onClick={() => runAction("shortcuts")}><IconKeyboard /></Button>
     </div>
   );
 }

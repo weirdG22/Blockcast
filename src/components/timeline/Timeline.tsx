@@ -5,8 +5,8 @@ import { clipEnd, moveClip, projectLength, updateMarker, removeMarker } from "@/
 import type { Project, Track } from "@/lib/project/types";
 import { timelineWords, type TimelineWord } from "@/lib/transcription/timeline";
 import { addMarkerAt, seekTo } from "@/state/actions";
-import { commit, setCursor, setSelection, setView, useEditor, zoom } from "@/state/store";
-import { CLIP_HEADER_H, drawTrack, fmtRuler, HEADER_W, tickInterval, type DetailData } from "./draw";
+import { commit, setCursor, setDisplay, setSelection, setView, useEditor, zoom } from "@/state/store";
+import { CLIP_HEADER_H, drawTrack, fmtRuler, gainLabel, HEADER_W, tickInterval, type DetailData } from "./draw";
 import { TrackHeader } from "./TrackHeader";
 import { Overview } from "./Overview";
 
@@ -172,6 +172,68 @@ function MarkerLane() {
 
 /* ------------------------------------------------ track lane ------------------------------------------------ */
 
+/** Hover text for whatever is under the mouse: cuts and gain edits (ducked breaths, bumps, mutes, fades). */
+function describeAt(track: Track, t: number, spp: number, sr: number): string {
+  const clips = [...track.clips].sort((a, b) => a.start - b.start);
+  const lines: string[] = [];
+  const near = 4 * spp;
+  for (let i = 1; i < clips.length; i++) {
+    if (Math.abs(clips[i].start - clipEnd(clips[i - 1])) <= 1 && Math.abs(t - clips[i].start) <= near) {
+      lines.push(`Cut point at ${(clips[i].start / sr).toFixed(2)} s: audio was removed here`);
+      break;
+    }
+  }
+  const clip = clips.find((c) => t >= c.start && t < clipEnd(c));
+  if (clip) {
+    // Widen the probe to a few pixels so very short edits are hoverable when zoomed out.
+    const s0 = clip.srcStart + (t - clip.start) - near;
+    const s1 = clip.srcStart + (t - clip.start) + near;
+    for (const r of track.gainRegions) {
+      if (r.sourceId !== clip.sourceId || r.end <= s0 || r.start >= s1) continue;
+      lines.push(`${r.reason ? `${r.reason}: ` : ""}${gainLabel(r)}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+/** View menu: what to draw on the waveforms, plus a legend for the colours. */
+function ViewMenu({ markerCount }: { markerCount: number }) {
+  const display = useEditor((s) => s.display);
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative flex w-full items-center justify-between">
+      <span>{markerCount} marker{markerCount === 1 ? "" : "s"}</span>
+      <button className="rounded px-1.5 py-0.5 text-muted hover:bg-panel2 hover:text-text" onClick={() => setOpen((v) => !v)}>
+        View ▾
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
+          <div className="absolute top-full left-0 z-40 mt-1 w-72 space-y-2 rounded-lg border border-line bg-panel p-3 text-xs text-text shadow-xl">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={display.editPoints} onChange={(e) => void setDisplay({ editPoints: e.target.checked })} />
+              Show cut points
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={display.gainEdits} onChange={(e) => void setDisplay({ gainEdits: e.target.checked })} />
+              Highlight gain edits (ducks, mutes, fades)
+            </label>
+            <div className="space-y-1.5 border-t border-line pt-2 text-muted">
+              <div className="flex items-center gap-2"><span className="h-3 w-0.5 bg-[#e6e9ef]" />Tick on the top bar: a cut (audio removed)</div>
+              <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm bg-accent/45" />Dimmer waveform: turned down (breath, bump)</div>
+              <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm bg-[#8a93a3]/40" />Grey waveform: muted</div>
+              <div className="flex items-center gap-2"><span className="h-0.5 w-3 bg-[#facc15]" />Yellow line: the volume change (when zoomed in)</div>
+              <div className="flex items-center gap-2"><span className="h-3 w-0.5 bg-accent" />Full-height line: start/end of audio</div>
+              <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm bg-warn" />Orange marker: from the WAV file; blue: yours</div>
+            </div>
+            <p className="text-[11px] text-muted">Hover the waveform to see what any edit is.</p>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function TrackLane({ track, index, words, peaksVersion, onPointerDown, dragClip }: {
   track: Track;
   index: number;
@@ -184,6 +246,7 @@ function TrackLane({ track, index, words, peaksVersion, onPointerDown, dragClip 
   const view = useEditor((s) => s.view);
   const sr = useEditor((s) => s.project!.sampleRate);
   const selected = useEditor((s) => s.selection.trackIds.includes(track.id));
+  const display = useEditor((s) => s.display);
   const [detail, setDetail] = useState<DetailData>();
 
   // Fetch raw samples when zoomed in past the peak resolution.
@@ -225,9 +288,9 @@ function TrackLane({ track, index, words, peaksVersion, onPointerDown, dragClip 
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawTrack(g, {
       track, spp: view.spp, scroll: view.scroll, width: view.width, height: track.height,
-      peaks: getEngine().peaks, detail, words, sampleRate: sr, selected, dragClip,
+      peaks: getEngine().peaks, detail, words, sampleRate: sr, selected, dragClip, display,
     });
-  }, [track, view, detail, words, sr, selected, peaksVersion, dragClip]);
+  }, [track, view, detail, words, sr, selected, peaksVersion, dragClip, display]);
 
   return (
     <canvas
@@ -235,6 +298,13 @@ function TrackLane({ track, index, words, peaksVersion, onPointerDown, dragClip 
       className="block"
       style={{ width: view.width, height: track.height }}
       onPointerDown={(e) => onPointerDown(e, track, index)}
+      onPointerMove={(e) => {
+        if (e.buttons) return;
+        const el = e.currentTarget;
+        const t = view.scroll + (e.clientX - el.getBoundingClientRect().left) * view.spp;
+        const tip = describeAt(track, t, view.spp, sr);
+        if (el.title !== tip) el.title = tip;
+      }}
       onDoubleClick={(e) => {
         const rect = (e.target as HTMLElement).getBoundingClientRect();
         const t = view.scroll + (e.clientX - rect.left) * view.spp;
@@ -483,7 +553,7 @@ export function Timeline() {
       <Overview />
       <div className="flex shrink-0 border-b border-line">
         <div className="flex shrink-0 items-end border-r border-line bg-panel px-2 pb-1 text-[11px] text-muted" style={{ width: HEADER_W }}>
-          {project.markers.length} marker{project.markers.length === 1 ? "" : "s"}
+          <ViewMenu markerCount={project.markers.length} />
         </div>
         <div className="relative min-w-0 flex-1 overflow-hidden">
           <Ruler onPointerDown={onRulerDown} />

@@ -94,9 +94,11 @@ export async function podcastMaster(
   onProgress: Progress,
   shouldCancel?: () => boolean,
 ): Promise<MasterResult> {
-  const steps = opts.balanceTracks || opts.applyVoiceFx ? 4 : 2;
+  // Passes: current mix, [raw tracks, processed tracks], mix, verify, and (if needed) fine-tune.
+  // The fine-tune slot is always reserved so progress never runs past 100%.
+  const steps = (opts.balanceTracks || opts.applyVoiceFx ? 5 : 3) + 1;
   let step = 0;
-  const prog = (label: string) => (f: number) => onProgress((step + f) / steps, label);
+  const prog = (label: string) => (f: number) => onProgress(Math.min(1, (step + Math.min(1, f)) / steps), label);
 
   let p: Project = project;
   const before = await measureMix(sources, p, { fx: true, master: true }, prog("Measuring current mix"), shouldCancel);
@@ -147,6 +149,7 @@ export async function podcastMaster(
   };
   p = { ...p, master };
   let after = await measureMix(sources, p, { fx: true, master: true }, prog("Verifying"), shouldCancel);
+  step++;
   const err = opts.targetLufs - finite(after.integrated, opts.targetLufs);
   if (Math.abs(err) > 0.3) {
     gainDb = clamp(gainDb + err, -30, 40);

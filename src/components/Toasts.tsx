@@ -23,20 +23,23 @@ export function Toasts() {
   );
 }
 
+const pct = (f: number) => Math.round(Math.max(0, Math.min(1, f)) * 100);
+
 export function JobBar() {
   const jobs = useEditor((s) => s.jobs);
   if (!jobs.length) return null;
   return (
-    <div className="flex items-center gap-4">
+    <div className="flex items-center gap-4 leading-none">
       {jobs.map((j) => (
         <div key={j.id} className="flex items-center gap-2">
-          <span className="max-w-[340px] truncate text-muted">{j.label}</span>
+          {/* symmetric padding so truncation doesn't clip descenders but the text stays centred */}
+          <span className="max-w-[340px] truncate py-0.5 text-muted">{j.label}</span>
           <div className="h-1.5 w-32 overflow-hidden rounded bg-line">
-            <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.round(j.fraction * 100)}%` }} />
+            <div className="h-full bg-accent transition-[width]" style={{ width: `${pct(j.fraction)}%` }} />
           </div>
-          <span className="w-9 font-mono text-[11px] tabular-nums">{Math.round(j.fraction * 100)}%</span>
+          <span className="w-8 text-right tabular-nums">{pct(j.fraction)}%</span>
           {j.cancel && (
-            <button className="text-muted hover:text-danger" onClick={j.cancel}>
+            <button className="leading-none text-muted hover:text-danger" onClick={j.cancel}>
               Cancel
             </button>
           )}

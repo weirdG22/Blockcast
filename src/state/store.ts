@@ -8,6 +8,7 @@ import { defaultKeymap, type Keymap } from "@/lib/keymap";
 import { projectLength, type ClipboardData } from "@/lib/project/ops";
 import type { Project, Selection, Transcript } from "@/lib/project/types";
 import { getStorage } from "@/lib/storage/local";
+import { DEFAULT_DISPLAY, type DisplayOptions } from "@/components/timeline/draw";
 import type { ProjectSummary } from "@/lib/storage/types";
 
 export type Panel = "markers" | "cleanup" | "transcript" | "effects" | "history" | "info";
@@ -66,6 +67,8 @@ export interface EditorState {
   features?: { data: TimelineFeatures; version: number };
   transcripts: Record<string, Transcript>;
   keymap: Keymap;
+  /** Timeline display toggles (View menu). */
+  display: DisplayOptions;
   dialog: null | "export" | "shortcuts" | "master" | "import";
   pendingImport?: PendingImport;
   storagePersistent: boolean;
@@ -89,6 +92,7 @@ export const useEditor = create<EditorState>()(() => ({
   detectionsVersion: -1,
   transcripts: {},
   keymap: defaultKeymap(),
+  display: DEFAULT_DISPLAY,
   dialog: null,
   storagePersistent: true,
 }));
@@ -141,6 +145,14 @@ export async function loadSettings() {
   const storage = await getStorage();
   const km = await storage.getSetting<Partial<Keymap>>("keymap");
   if (km) set({ keymap: { ...defaultKeymap(), ...km } });
+  const display = await storage.getSetting<Partial<DisplayOptions>>("display");
+  if (display) set({ display: { ...DEFAULT_DISPLAY, ...display } });
+}
+
+export async function setDisplay(patch: Partial<DisplayOptions>) {
+  const display = { ...get().display, ...patch };
+  set({ display });
+  await (await getStorage()).setSetting("display", display);
 }
 
 export async function saveKeymap(km: Keymap) {

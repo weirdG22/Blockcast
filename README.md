@@ -33,7 +33,7 @@ A browser-based podcast editor built with Next.js. All audio processing runs loc
 | Next / previous marker | `Tab` / `Shift+Tab` (or `Alt+→` / `Alt+←`) |
 | Seek ±1 s / ±15 s | `,` `.` / `Shift+,` `Shift+.` |
 | Zoom in / out / fit / selection | `Ctrl+1` / `Ctrl+3` / `Ctrl+F` / `Ctrl+E` |
-| Clean up · Podcast Master · Export | `Ctrl+Shift+C` · `Ctrl+Shift+M` · `Ctrl+Shift+E` |
+| Clean up · Podcast Master · Export | `Ctrl+Alt+C` · `Ctrl+Shift+M` · `Ctrl+Shift+E` |
 
 Browsers reserve a few combos (for example `Ctrl+T`, `Ctrl+W`, `Ctrl+N`), so those have alternatives. Installing the site as an app (browser menu → Install) frees up more of them.
 

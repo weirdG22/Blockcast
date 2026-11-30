@@ -72,16 +72,18 @@ export const ACTIONS: ActionDef[] = [
   { id: "zoomFit", label: "Fit project in window", group: "View", keys: ["Ctrl+F"] },
 
   { id: "toggleSyncLock", label: "Toggle sync-lock (ripple all tracks)", group: "Tools", keys: ["Ctrl+Shift+Y"] },
-  { id: "import", label: "Import audio", group: "Tools", keys: ["Ctrl+Shift+I", "Ctrl+O"] },
+  { id: "import", label: "Import audio", group: "Tools", keys: ["Ctrl+O", "Ctrl+Alt+I"] },
   { id: "export", label: "Export", group: "Tools", keys: ["Ctrl+Shift+E"] },
   { id: "podcastMaster", label: "Podcast Master (loudness)", group: "Tools", keys: ["Ctrl+Shift+M"] },
-  { id: "cleanup", label: "Find dead air / breaths / bumps", group: "Tools", keys: ["Ctrl+Shift+C"] },
+  { id: "cleanup", label: "Find dead air / breaths / bumps", group: "Tools", keys: ["Ctrl+Alt+C"] },
   { id: "save", label: "Save now", group: "Tools", keys: ["Ctrl+S"] },
   { id: "shortcuts", label: "Keyboard shortcuts", group: "Tools", keys: ["Shift+/", "F1"] },
 ];
 
 /** Combos the browser keeps for itself — shown as a warning in the Shortcuts dialog. */
-export const BROWSER_RESERVED = new Set(["Ctrl+T", "Ctrl+N", "Ctrl+W", "Ctrl+Shift+T", "Ctrl+Shift+N", "Ctrl+Shift+W", "Ctrl+Tab"]);
+export const BROWSER_RESERVED = new Set(["Ctrl+T", "Ctrl+N", "Ctrl+W", "Ctrl+Shift+T", "Ctrl+Shift+N", "Ctrl+Shift+W", "Ctrl+Tab",
+  // Chrome DevTools
+  "Ctrl+Shift+C", "Ctrl+Shift+I", "Ctrl+Shift+J", "F12"]);
 
 export type Keymap = Record<ActionId, string[]>;
 
@@ -95,6 +97,9 @@ const CODE_NAMES: Record<string, string> = {
   NumpadAdd: "=", NumpadSubtract: "-",
 };
 
+/** US-layout shifted characters → their unshifted key, used only when `code` is missing. */
+const SHIFTED: Record<string, string> = { "<": ",", ">": ".", "?": "/", "+": "=", _: "-", ":": ";", '"': "'", "{": "[", "}": "]", "|": "\\", "~": "`" };
+
 /** Normalise a keyboard event to e.g. "Ctrl+Shift+K". Cmd on macOS counts as Ctrl. */
 export function eventToCombo(e: KeyboardEvent): string | null {
   const code = e.code;
@@ -104,6 +109,9 @@ export function eventToCombo(e: KeyboardEvent): string | null {
   else if (/^Numpad\d$/.test(code)) key = code.slice(6);
   else if (CODE_NAMES[code]) key = CODE_NAMES[code];
   else if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return null;
+  else if (e.key === " ") key = "Space";
+  // Some input sources (remote desktop, macro tools, automation) send no `code`: fall back to the character.
+  else if (e.key.length === 1) key = SHIFTED[e.key] ?? e.key.toUpperCase();
   else key = e.key;
   const parts: string[] = [];
   if (e.ctrlKey || e.metaKey) parts.push("Ctrl");

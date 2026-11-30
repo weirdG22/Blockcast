@@ -34,7 +34,7 @@ function StatusBar() {
     if (ref.current) ref.current.textContent = savedAt ? `Saved ${new Date(savedAt).toLocaleTimeString()}` : "";
   }, [savedAt]);
   return (
-    <div className="flex h-7 min-w-0 shrink-0 items-center gap-4 overflow-hidden whitespace-nowrap border-t border-line bg-panel px-3 text-xs text-muted">
+    <div className="flex h-7 min-w-0 shrink-0 items-center gap-4 overflow-hidden whitespace-nowrap border-t border-line bg-panel px-3 text-xs leading-none text-muted [&>*]:flex [&>*]:items-center">
       <span>
         {len > 0
           ? `Selection ${fmtClock(selection.start / sr)} – ${fmtClock(selection.end / sr)} (${fmtClock(len / sr)})`
@@ -44,13 +44,13 @@ function StatusBar() {
       <span>
         {sr / 1000} kHz · {project.tracks.length} track{project.tracks.length === 1 ? "" : "s"}
       </span>
-      <div className="flex-1">
+      <div className="min-w-0 flex-1">
         <JobBar />
       </div>
       {!storageOk && <span className="text-warn">Not persisted</span>}
       <span ref={ref} />
-      <span>
-        Press <span className="kbd">?</span> for shortcuts
+      <span className="gap-1">
+        Press <span className="kbd relative top-px leading-none">?</span> for shortcuts
       </span>
     </div>
   );

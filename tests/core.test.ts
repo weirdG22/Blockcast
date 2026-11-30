@@ -158,3 +158,16 @@ describe("loudness + limiter", () => {
     for (let i = 0; i < 500; i++) expect(withLim[0][i]).toBeCloseTo(noLim[0][i], 3);
   });
 });
+
+describe("keymap", () => {
+  it("normalises key events with and without a physical key code", async () => {
+    const { eventToCombo } = await import("@/lib/keymap");
+    const ev = (o: Partial<KeyboardEvent>) => ({ ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, code: "", key: "", ...o }) as KeyboardEvent;
+    expect(eventToCombo(ev({ code: "KeyC", key: "c", ctrlKey: true, altKey: true }))).toBe("Ctrl+Alt+C");
+    expect(eventToCombo(ev({ key: "c", ctrlKey: true, altKey: true }))).toBe("Ctrl+Alt+C");
+    expect(eventToCombo(ev({ key: "?", shiftKey: true }))).toBe("Shift+/");
+    expect(eventToCombo(ev({ key: " " }))).toBe("Space");
+    expect(eventToCombo(ev({ code: "Comma", key: "<", shiftKey: true }))).toBe("Shift+,");
+    expect(eventToCombo(ev({ key: "Shift", shiftKey: true }))).toBeNull();
+  });
+});
