@@ -1,0 +1,61 @@
+/**
+ * Maps source-anchored transcripts onto the current timeline. Words whose audio was cut are dropped,
+ * so the transcript always reflects the edit.
+ */
+import { sourceRangeToTimeline } from "@/lib/project/ops";
+import type { Project, Transcript } from "@/lib/project/types";
+
+export interface TimelineWord {
+  key: string;
+  trackId: string;
+  trackName: string;
+  color: string;
+  text: string;
+  start: number;
+  end: number;
+}
+
+export function transcriptKey(sourceId: string, channels: number[]) {
+  return `${sourceId}:${channels.join(",")}`;
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9']/g, "");
+
+export function timelineWords(project: Project, transcripts: Record<string, Transcript>): TimelineWord[] {
+  const out: TimelineWord[] = [];
+  const anySolo = project.tracks.some((t) => t.solo);
+  for (const track of project.tracks) {
+    if (anySolo ? !track.solo : track.mute) continue;
+    const keys = new Set(track.clips.map((c) => transcriptKey(c.sourceId, c.channels)));
+    for (const key of keys) {
+      const tr = transcripts[key];
+      if (!tr) continue;
+      tr.words.forEach((w, i) => {
+        const ranges = sourceRangeToTimeline(track, tr.sourceId, w.start, w.end);
+        if (!ranges.length) return;
+        // A word partly cut is shown at its first visible part.
+        const len = ranges.reduce((a, r) => a + r.end - r.start, 0);
+        if (len < (w.end - w.start) * 0.4) return;
+        out.push({
+          key: `${track.id}:${key}:${i}`,
+          trackId: track.id,
+          trackName: track.name,
+          color: track.color,
+          text: w.text,
+          start: ranges[0].start,
+          end: ranges[ranges.length - 1].end,
+        });
+      });
+    }
+  }
+  out.sort((a, b) => a.start - b.start);
+  // Multitrack bleed: the same word picked up by two mics → keep one.
+  const dedup: TimelineWord[] = [];
+  for (const w of out) {
+    const dup = dedup
+      .slice(-6)
+      .find((d) => d.trackId !== w.trackId && norm(d.text) === norm(w.text) && Math.min(d.end, w.end) - Math.max(d.start, w.start) > (w.end - w.start) * 0.5);
+    if (!dup) dedup.push(w);
+  }
+  return dedup;
+}
