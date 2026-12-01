@@ -56,7 +56,8 @@ export function newProject(name: string, sampleRate = 48000): Project {
   return {
     id: uid("prj"),
     name,
-    version: 1,
+    version: 2,
+    revision: 0,
     sampleRate,
     createdAt: now,
     updatedAt: now,

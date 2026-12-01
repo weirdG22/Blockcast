@@ -1,3 +1,5 @@
+import { readerFromBlob, type MediaReader } from "@/lib/media/reader";
+
 /**
  * WAV (RIFF / RF64 / BWF) parsing and writing.
  *
@@ -68,13 +70,14 @@ function readZString(bytes: Uint8Array): string {
   return new TextDecoder("utf-8").decode(bytes.subarray(0, end)).trim();
 }
 
-async function readBytes(blob: Blob, offset: number, length: number): Promise<ArrayBuffer> {
-  return blob.slice(offset, offset + length).arrayBuffer();
+async function readBytes(r: MediaReader, offset: number, length: number): Promise<ArrayBuffer> {
+  return r.read(offset, length);
 }
 
 export class WavParseError extends Error {}
 
-export async function parseWav(blob: Blob): Promise<WavInfo> {
+export async function parseWav(src: Blob | MediaReader): Promise<WavInfo> {
+  const blob: MediaReader = src instanceof Blob ? readerFromBlob(src) : src;
   const head = new DataView(await readBytes(blob, 0, 12));
   if (head.byteLength < 12) throw new WavParseError("File is too small to be a WAV file.");
   const riff = fourcc(head, 0);

@@ -1,7 +1,8 @@
 /**
- * Random-access reader over a WAV Blob. Only the requested range is read from disk
- * (Blob.slice is lazy), so multi-hour, multi-channel files never need to fit in memory.
+ * Random-access reader over a WAV source (a File/Blob, or a file on disk via the desktop media protocol).
+ * Only the requested range is read, so multi-hour, multi-channel files never need to fit in memory.
  */
+import { asMediaError, openReader, type MediaHandle, type MediaReader } from "@/lib/media/reader";
 import { decodePcm } from "./wav";
 import type { SourceMeta } from "@/lib/project/types";
 
@@ -11,12 +12,14 @@ export class WavSource {
   private cache = new Map<string, Float32Array[]>();
   private inflight = new Map<string, Promise<Float32Array[]>>();
   private maxBlocks: number;
+  private reader: MediaReader;
 
   constructor(
     public readonly meta: SourceMeta,
-    public readonly blob: Blob,
+    public readonly handle: MediaHandle,
     cacheMB = 96,
   ) {
+    this.reader = openReader(handle);
     // Rough bound: each cached block holds BLOCK_FRAMES * channelsRequested * 4 bytes.
     this.maxBlocks = Math.max(8, Math.floor((cacheMB * 1024 * 1024) / (BLOCK_FRAMES * 4 * 2)));
   }
@@ -37,7 +40,7 @@ export class WavSource {
       const frames = Math.min(BLOCK_FRAMES, m.frames - startFrame);
       if (frames <= 0) return channels.map(() => new Float32Array(0));
       const off = m.dataOffset + startFrame * m.blockAlign;
-      const buf = await this.blob.slice(off, off + frames * m.blockAlign).arrayBuffer();
+      const buf = await this.readBytes(off, frames * m.blockAlign);
       const data = decodePcm(buf, m, channels);
       this.cache.set(key, data);
       while (this.cache.size > this.maxBlocks) {
@@ -86,10 +89,18 @@ export class WavSource {
     const b = Math.min(m.frames, start + frames);
     const out = channels.map(() => new Float32Array(frames));
     if (b <= a) return out;
-    const buf = await this.blob.slice(m.dataOffset + a * m.blockAlign, m.dataOffset + b * m.blockAlign).arrayBuffer();
+    const buf = await this.readBytes(m.dataOffset + a * m.blockAlign, (b - a) * m.blockAlign);
     const data = decodePcm(buf, m, channels);
     for (let c = 0; c < channels.length; c++) out[c].set(data[c], a - start);
     return out;
+  }
+
+  private async readBytes(offset: number, length: number): Promise<ArrayBuffer> {
+    try {
+      return await this.reader.read(offset, length);
+    } catch (e) {
+      throw asMediaError(e, this.meta.original?.name ?? this.meta.originalName);
+    }
   }
 
   clearCache() {

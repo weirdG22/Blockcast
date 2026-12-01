@@ -27,6 +27,21 @@ export interface SourceMeta {
   bextDescription?: string;
   /** Per-channel peak level (dBFS) measured on import. */
   channelPeakDb?: number[];
+  /**
+   * Identity of the file the user imported, which is what has to be located on another machine.
+   * Projects reference audio instead of copying it, so this is how a file is recognised even if renamed.
+   */
+  original?: SourceIdentity;
+  /** Fingerprint of the WAV data actually played (equals original.fingerprint for WAV sources). */
+  dataFingerprint?: string;
+}
+
+export interface SourceIdentity {
+  name: string;
+  size: number;
+  fingerprint: string;
+  /** True when the original is a WAV that is played directly (no conversion cache needed). */
+  direct: boolean;
 }
 
 export interface Clip {
@@ -122,7 +137,11 @@ export interface MasterSettings {
 export interface Project {
   id: string;
   name: string;
-  version: 1;
+  version: 1 | 2;
+  /** Incremented on every save to a project folder; used to detect saves from another machine. */
+  revision?: number;
+  /** Machine that last saved this project (for conflict messages). */
+  savedBy?: { id: string; name: string };
   sampleRate: number;
   createdAt: number;
   updatedAt: number;

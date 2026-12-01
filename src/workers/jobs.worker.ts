@@ -9,28 +9,60 @@ import { BlobSink, exportMix, type ExportOptions, type ExportSink } from "@/lib/
 import { computePeaks } from "@/lib/audio/peaks";
 import { Renderer } from "@/lib/audio/render";
 import { WavSource, type SourceProvider } from "@/lib/audio/source";
+import type { MediaHandle } from "@/lib/media/reader";
 import type { Project, SourceMeta } from "@/lib/project/types";
 
 declare const self: DedicatedWorkerGlobalScope;
 
 export type JobRequest =
-  | { type: "peaks"; id: string; meta: SourceMeta; blob: Blob }
-  | { type: "features"; id: string; project: Project; blobs: Record<string, Blob> }
-  | { type: "measure"; id: string; project: Project; blobs: Record<string, Blob> }
-  | { type: "master"; id: string; project: Project; blobs: Record<string, Blob>; options: MasterOptions }
-  | { type: "export"; id: string; project: Project; blobs: Record<string, Blob>; options: ExportOptions }
+  | { type: "peaks"; id: string; meta: SourceMeta; media: MediaHandle }
+  | { type: "features"; id: string; project: Project; media: Record<string, MediaHandle> }
+  | { type: "measure"; id: string; project: Project; media: Record<string, MediaHandle> }
+  | { type: "master"; id: string; project: Project; media: Record<string, MediaHandle>; options: MasterOptions }
+  | {
+      type: "export";
+      id: string;
+      project: Project;
+      media: Record<string, MediaHandle>;
+      options: ExportOptions;
+      /** Desktop: stream the file straight to disk through this port instead of building a Blob. */
+      port?: MessagePort;
+    }
   | { type: "cancel"; id: string };
 
 const cancelled = new Set<string>();
 
-function provider(project: Project, blobs: Record<string, Blob>): SourceProvider {
+function provider(project: Project, media: Record<string, MediaHandle>): SourceProvider {
   const map = new Map<string, WavSource>();
-  for (const s of project.sources) if (blobs[s.id]) map.set(s.id, new WavSource(s, blobs[s.id], 64));
+  for (const s of project.sources) if (media[s.id]) map.set(s.id, new WavSource(s, media[s.id], 64));
   return { get: (id) => map.get(id) };
 }
 
+/** Desktop: stream bytes to the main process, which writes the chosen file. */
+function portSink(port: MessagePort): ExportSink {
+  return {
+    write(d) {
+      const copy = d.slice();
+      port.postMessage({ type: "data", data: copy }, [copy.buffer]);
+    },
+    finish(mime) {
+      return new Promise<Blob>((resolve, reject) => {
+        port.onmessage = (e: MessageEvent<{ type: string; message?: string }>) => {
+          if (e.data.type === "done") resolve(new Blob([], { type: mime }));
+          else if (e.data.type === "error") reject(new Error(e.data.message));
+        };
+        port.postMessage({ type: "end" });
+      });
+    },
+    abort() {
+      port.postMessage({ type: "abort" });
+    },
+  };
+}
+
 /** Writes straight to an OPFS file when possible so huge exports never sit in RAM. */
-async function makeSink(): Promise<ExportSink> {
+async function makeSink(port?: MessagePort): Promise<ExportSink> {
+  if (port) return portSink(port);
   try {
     const root = await navigator.storage.getDirectory();
     const dir = await root.getDirectoryHandle("exports", { create: true });
@@ -58,6 +90,13 @@ async function makeSink(): Promise<ExportSink> {
         const f = await fh.getFile();
         return new Blob([f], { type: mime });
       },
+      abort() {
+        try {
+          handle.close();
+        } catch {
+          /* already closed */
+        }
+      },
     };
   } catch {
     return new BlobSink();
@@ -82,14 +121,14 @@ self.onmessage = async (e: MessageEvent<JobRequest>) => {
   try {
     switch (req.type) {
       case "peaks": {
-        const src = new WavSource(req.meta, req.blob, 16);
+        const src = new WavSource(req.meta, req.media, 16);
         const { peaks, channelPeak } = await computePeaks(src, (f) => progress(f, "Building waveform"));
         const base = peaks.levels[0];
         self.postMessage({ type: "done", id, result: { base, channelPeak } }, base.map((b) => b.buffer as ArrayBuffer));
         break;
       }
       case "features": {
-        const r = new Renderer(provider(req.project, req.blobs), req.project);
+        const r = new Renderer(provider(req.project, req.media), req.project);
         const f = await extractFeatures(r, req.project, (x) => progress(x, "Analyzing audio"), isCancelled);
         const transfer: ArrayBuffer[] = [f.mixRmsDb.buffer as ArrayBuffer];
         for (const t of f.tracks) {
@@ -106,7 +145,7 @@ self.onmessage = async (e: MessageEvent<JobRequest>) => {
       }
       case "measure": {
         const result = await measureMix(
-          provider(req.project, req.blobs),
+          provider(req.project, req.media),
           req.project,
           { fx: true, master: true },
           (x) => progress(x, "Measuring loudness"),
@@ -116,21 +155,26 @@ self.onmessage = async (e: MessageEvent<JobRequest>) => {
         break;
       }
       case "master": {
-        const result = await podcastMaster(provider(req.project, req.blobs), req.project, req.options, progress, isCancelled);
+        const result = await podcastMaster(provider(req.project, req.media), req.project, req.options, progress, isCancelled);
         self.postMessage({ type: "done", id, result });
         break;
       }
       case "export": {
-        const sink = await makeSink();
-        const blob = await exportMix(
-          provider(req.project, req.blobs),
-          req.project,
-          req.options,
-          sink,
-          (x) => progress(x, "Exporting"),
-          isCancelled,
-        );
-        self.postMessage({ type: "done", id, result: blob });
+        const sink = await makeSink(req.port);
+        try {
+          const blob = await exportMix(
+            provider(req.project, req.media),
+            req.project,
+            req.options,
+            sink,
+            (x) => progress(x, "Exporting"),
+            isCancelled,
+          );
+          self.postMessage({ type: "done", id, result: blob });
+        } catch (err) {
+          sink.abort?.();
+          throw err;
+        }
         break;
       }
     }

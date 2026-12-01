@@ -288,7 +288,7 @@ function TrackLane({ track, index, words, peaksVersion, onPointerDown, dragClip 
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawTrack(g, {
       track, spp: view.spp, scroll: view.scroll, width: view.width, height: track.height,
-      peaks: getEngine().peaks, detail, words, sampleRate: sr, selected, dragClip, display,
+      peaks: getEngine().peaksBySource(useEditor.getState().project?.sources ?? []), detail, words, sampleRate: sr, selected, dragClip, display,
     });
   }, [track, view, detail, words, sr, selected, peaksVersion, dragClip, display]);
 

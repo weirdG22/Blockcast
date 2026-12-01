@@ -51,6 +51,7 @@ export function runJob<T>(payload: JobPayload, onProgress?: (f: number, label?: 
   const promise = new Promise<T>((resolve, reject) => {
     pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onProgress });
   });
-  w.postMessage({ ...payload, id });
+  const transfer = payload.type === "export" && payload.port ? [payload.port] : [];
+  w.postMessage({ ...payload, id }, transfer);
   return { id, promise, cancel: () => w.postMessage({ type: "cancel", id }) };
 }

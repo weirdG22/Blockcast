@@ -37,7 +37,8 @@ export function Overview() {
       if (t.mute) continue;
       g.fillStyle = t.color + "aa";
       for (const c0 of t.clips) {
-        const peaks = engine.peaks.get(c0.sourceId);
+        const meta = project.sources.find((x) => x.id === c0.sourceId);
+        const peaks = meta && engine.peaksFor(meta);
         if (!peaks) continue;
         const x0 = Math.floor(c0.start / spp);
         const x1 = Math.ceil(clipEnd(c0) / spp);

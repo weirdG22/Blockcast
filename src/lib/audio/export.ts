@@ -26,6 +26,8 @@ export interface ExportOptions {
 export interface ExportSink {
   write(data: Uint8Array): Promise<void> | void;
   finish(mime: string, name: string): Promise<Blob>;
+  /** Release resources after a failed/cancelled export. */
+  abort?(): void;
 }
 
 const CHUNK = 1 << 16;

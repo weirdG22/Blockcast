@@ -1,20 +1,38 @@
 "use client";
 /**
- * Turning dropped files into project sources/tracks.
+ * Turning dropped/picked files into project sources.
  *
- * WAV files are used in place (random access, no decode). Anything else (MP3, M4A, FLAC, OGG…)
- * — or a WAV at a different sample rate than the project — is decoded by the browser and stored
- * as a 32-bit float WAV so the rest of the app only ever deals with WAV.
+ * Audio is *referenced*, not copied: WAVs are read in place (random access, no decode). MP3/M4A/FLAC…,
+ * or WAVs at a different sample rate than the project, are decoded once into a per-machine cache.
+ * Each source records the identity of the original file so it can be found again on another machine.
  */
-import { buildWavHeader, encodePcm, parseWav, WavParseError, type WavInfo } from "@/lib/audio/wav";
+import { parseWav, WavParseError, type WavInfo } from "@/lib/audio/wav";
+import { desktop } from "@/lib/desktop";
+import { convertedCacheName, decodeToWav } from "@/lib/media/convert";
+import { fingerprint } from "@/lib/media/fingerprint";
+import { readerFromBlob, type MediaHandle } from "@/lib/media/reader";
+import { identify } from "@/lib/media/resolve";
 import { uid } from "@/lib/project/defaults";
 import type { SourceMeta } from "@/lib/project/types";
+import { getCache, type MediaLocation } from "@/lib/storage/local";
+
+/** A file to import, with whatever lets us find it again later. */
+export interface AudioInput {
+  file: File;
+  /** Chrome/Edge: a persistent reference to the file on disk. */
+  handle?: FileSystemFileHandle;
+  /** Desktop app: the file's path. */
+  path?: string;
+}
 
 export interface ImportedFile {
   meta: SourceMeta;
-  blob: Blob;
+  /** How to read the playable WAV right now. */
+  handle: MediaHandle;
   info: WavInfo;
   file: File;
+  /** Where the original lives on this machine; null = can't be referenced (needs a browser copy). */
+  location: MediaLocation | null;
 }
 
 export interface ChannelGroup {
@@ -26,68 +44,120 @@ export interface ChannelGroup {
 
 export const AUDIO_ACCEPT = ".wav,.wave,.bwf,.mp3,.m4a,.aac,.flac,.ogg,.opus,.webm,audio/*";
 
-async function decodeToWav(file: Blob, sampleRate: number): Promise<Blob> {
-  const ctx = new OfflineAudioContext(1, 1, sampleRate);
-  const buf = await ctx.decodeAudioData(await file.arrayBuffer());
-  const channels = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c));
-  const header = buildWavHeader(
-    { sampleRate, channels: channels.length, bitsPerSample: 32, format: "float", frames: buf.length },
-    0,
+/** Best-effort: get file handles / paths for dropped items so they can be referenced later. */
+export async function inputsFromDataTransfer(dt: DataTransfer): Promise<AudioInput[]> {
+  const items = Array.from(dt.items).filter((i) => i.kind === "file");
+  // getAsFileSystemHandle must be called synchronously during the drop event for every item.
+  const handlePromises = items.map((i) =>
+    (i as DataTransferItem & { getAsFileSystemHandle?(): Promise<FileSystemHandle | null> }).getAsFileSystemHandle?.() ?? Promise.resolve(null),
   );
-  const parts: BlobPart[] = [header];
-  const step = 1 << 18;
-  for (let i = 0; i < buf.length; i += step) {
-    parts.push(encodePcm(channels.map((c) => c.subarray(i, Math.min(buf.length, i + step))), 32, "float"));
+  const files = items.map((i) => i.getAsFile());
+  const handles = await Promise.all(handlePromises.map((p) => p.catch(() => null)));
+  const out: AudioInput[] = [];
+  files.forEach((file, i) => {
+    if (!file) return;
+    const h = handles[i];
+    out.push({
+      file,
+      handle: h && h.kind === "file" ? (h as FileSystemFileHandle) : undefined,
+      path: desktop?.pathForFile(file),
+    });
+  });
+  return out;
+}
+
+export function inputsFromFiles(files: File[]): AudioInput[] {
+  return files.map((file) => ({ file, path: desktop?.pathForFile(file) }));
+}
+
+/** Chrome/Edge file picker that returns persistent handles; falls back to undefined (use <input type=file>). */
+export async function pickAudioFiles(multiple = true): Promise<AudioInput[] | undefined> {
+  const w = window as Window & { showOpenFilePicker?(o: unknown): Promise<FileSystemFileHandle[]> };
+  if (desktop) {
+    const paths = await desktop.dialogs.openAudioFiles({ multi: multiple });
+    const out: AudioInput[] = [];
+    for (const path of paths) {
+      const reg = await desktop.media.register(path);
+      if (!reg) continue;
+      const blob = await (await fetch(reg.url)).blob();
+      out.push({ file: new File([blob], desktop.fs.basename(path)), path });
+    }
+    return out;
   }
-  return new Blob(parts, { type: "audio/wav" });
+  if (!w.showOpenFilePicker) return undefined;
+  try {
+    const handles = await w.showOpenFilePicker({
+      multiple,
+      types: [{ description: "Audio", accept: { "audio/*": [".wav", ".wave", ".bwf", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus"] } }],
+    });
+    return Promise.all(handles.map(async (handle) => ({ file: await handle.getFile(), handle })));
+  } catch (e) {
+    if ((e as { name?: string }).name === "AbortError") return [];
+    throw e;
+  }
 }
 
 /**
- * Read a dropped file. `projectRate` is null when the project is empty (the file decides the rate).
+ * Read a file for import. `projectRate` is null when the project is empty (the file decides the rate).
  */
-export async function readAudioFile(file: File, projectRate: number | null): Promise<ImportedFile> {
-  let blob: Blob = file;
+export async function readAudioFile(input: AudioInput, projectRate: number | null): Promise<ImportedFile> {
+  const { file } = input;
+  const reader = readerFromBlob(file);
   let info: WavInfo | undefined;
-  let converted = false;
-  let originalChunks: WavInfo["chunks"] | undefined;
-  let originalMarkers: WavInfo["markers"] | undefined;
   try {
-    info = await parseWav(file);
+    info = await parseWav(reader);
   } catch (e) {
     if (!(e instanceof WavParseError)) throw e;
   }
-  if (info && projectRate !== null && info.sampleRate !== projectRate) {
-    // Keep markers, re-timed to the project rate.
-    originalChunks = info.chunks;
-    const ratio = projectRate / info.sampleRate;
-    originalMarkers = info.markers.map((m) => ({ ...m, position: Math.round(m.position * ratio) }));
-    info = undefined;
-  }
-  if (!info) {
+  const direct = !!info && (projectRate === null || info.sampleRate === projectRate);
+  const original = await identify(reader, file.name, info, direct);
+  const location: MediaLocation | null = input.path ? { kind: "path", path: input.path } : input.handle ? { kind: "handle", handle: input.handle } : null;
+
+  let handle: MediaHandle = { kind: "blob", blob: file };
+  let playInfo = info;
+  let converted = false;
+  if (!direct) {
+    // Decode once into the per-machine cache; keep the original's markers re-timed to the project rate.
     const rate = projectRate ?? 48000;
-    blob = await decodeToWav(file, rate);
-    info = await parseWav(blob);
+    const cache = await getCache();
+    const name = convertedCacheName(original.fingerprint, rate);
+    let blob = await cache.getFile("converted", name);
+    if (!blob) {
+      await cache.putFile("converted", name, await decodeToWav(file, rate));
+      blob = (await cache.getFile("converted", name))!;
+    }
+    handle = { kind: "blob", blob };
+    const convInfo = await parseWav(blob);
+    if (info) {
+      const ratio = rate / info.sampleRate;
+      convInfo.markers = info.markers.map((m) => ({ ...m, position: Math.round(m.position * ratio) }));
+      convInfo.chunks = info.chunks;
+      convInfo.channelNames = info.channelNames;
+    }
+    playInfo = convInfo;
     converted = true;
-    if (originalMarkers) info.markers = originalMarkers;
-    if (originalChunks) info.chunks = originalChunks;
   }
+  const pi = playInfo!;
+  const dataFingerprint = direct ? original.fingerprint : await fingerprint(readerFromBlob((handle as { blob: Blob }).blob), { offset: pi.dataOffset, length: pi.dataBytes });
   const meta: SourceMeta = {
     id: uid("src"),
     name: file.name.replace(/\.[^.]+$/, ""),
     originalName: file.name,
-    sampleRate: info.sampleRate,
-    channels: info.channels,
-    frames: info.frames,
-    format: info.format,
-    bitsPerSample: info.bitsPerSample,
-    blockAlign: info.blockAlign,
-    dataOffset: info.dataOffset,
-    channelNames: info.channelNames,
-    chunks: info.chunks,
+    sampleRate: pi.sampleRate,
+    channels: pi.channels,
+    frames: pi.frames,
+    format: pi.format,
+    bitsPerSample: pi.bitsPerSample,
+    blockAlign: pi.blockAlign,
+    dataOffset: pi.dataOffset,
+    channelNames: pi.channelNames,
+    chunks: pi.chunks,
     converted,
-    bextDescription: info.bext?.description || undefined,
+    bextDescription: info?.bext?.description || undefined,
+    original,
+    dataFingerprint,
   };
-  return { meta, blob, info, file };
+  return { meta, handle, info: pi, file, location };
 }
 
 /** Default channel → track layout. Mono/stereo files become one track; poly WAVs one track per channel. */

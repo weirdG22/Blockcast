@@ -4,11 +4,12 @@
  * provider (Deepgram, AssemblyAI, OpenAI…) can be added by implementing `TranscriptionProvider`
  * — typically by POSTing audio to a Next.js API route that holds the API key.
  */
+import type { MediaHandle } from "@/lib/media/reader";
 import type { SourceMeta, TranscriptWord } from "@/lib/project/types";
 
 export interface TranscribeInput {
   meta: SourceMeta;
-  blob: Blob;
+  media: MediaHandle;
   channels: number[];
   language?: string;
 }
@@ -61,7 +62,7 @@ const localWhisper: TranscriptionProvider = {
       w.addEventListener("message", onMsg);
       w.addEventListener("error", (ev) => reject(new Error(ev.message || "Transcription worker crashed")), { once: true });
     });
-    w.postMessage({ type: "transcribe", id, meta: input.meta, blob: input.blob, channels: input.channels, model, language: input.language });
+    w.postMessage({ type: "transcribe", id, meta: input.meta, media: input.media, channels: input.channels, model, language: input.language });
     return { promise, cancel: () => w.postMessage({ type: "cancel", id }) };
   },
 };

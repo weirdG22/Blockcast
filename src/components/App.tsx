@@ -1,8 +1,9 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { importFiles, registerFilePicker, runAction } from "@/state/actions";
-import { loadSettings, refreshProjects, saveNow, useEditor } from "@/state/store";
-import { AUDIO_ACCEPT } from "@/lib/import";
+import { loadSettings, useEditor } from "@/state/store";
+import { flushOnUnload, refreshRecents } from "@/state/document";
+import { AUDIO_ACCEPT, inputsFromDataTransfer, inputsFromFiles } from "@/lib/import";
 import { buildLookup, eventToCombo } from "@/lib/keymap";
 import Editor from "./Editor";
 import Home from "./Home";
@@ -10,6 +11,8 @@ import { ExportDialog } from "./dialogs/ExportDialog";
 import { ImportDialog } from "./dialogs/ImportDialog";
 import { MasterDialog } from "./dialogs/MasterDialog";
 import { ShortcutsDialog } from "./dialogs/ShortcutsDialog";
+import { LocateDialog } from "./dialogs/LocateDialog";
+import { DocConflictDialog } from "./dialogs/DocConflictDialog";
 import { Toasts } from "./Toasts";
 
 function isTyping(el: EventTarget | null) {
@@ -26,10 +29,10 @@ export default function App() {
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    void refreshProjects();
+    void refreshRecents();
     void loadSettings();
     registerFilePicker(() => fileInput.current?.click());
-    const beforeUnload = () => void saveNow();
+    const beforeUnload = () => flushOnUnload();
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
   }, []);
@@ -75,8 +78,9 @@ export default function App() {
       e.preventDefault();
       depth = 0;
       setDragging(false);
-      const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length) void importFiles(files);
+      if (!e.dataTransfer) return;
+      // Collect file handles synchronously during the event so dropped files can be referenced later.
+      void inputsFromDataTransfer(e.dataTransfer).then((inputs) => (inputs.length ? importFiles(inputs) : undefined));
     };
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
@@ -102,7 +106,7 @@ export default function App() {
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
           e.target.value = "";
-          if (files.length) void importFiles(files);
+          if (files.length) void importFiles(inputsFromFiles(files));
         }}
       />
       {dragging && (
@@ -116,6 +120,8 @@ export default function App() {
       {dialog === "export" && <ExportDialog />}
       {dialog === "master" && <MasterDialog />}
       {dialog === "shortcuts" && <ShortcutsDialog />}
+      {dialog === "locate" && <LocateDialog />}
+      <DocConflictDialog />
       <Toasts />
     </div>
   );

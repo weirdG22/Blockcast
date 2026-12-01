@@ -44,7 +44,7 @@ describe("wav", () => {
       id: "s", name: "s", originalName: "s.wav", sampleRate: sr, channels: 2, frames: info.frames, format: "pcm",
       bitsPerSample: 24, blockAlign: info.blockAlign, dataOffset: info.dataOffset, chunks: info.chunks, converted: false,
     };
-    const src = new WavSource(meta, blob);
+    const src = new WavSource(meta, { kind: "blob", blob });
     const [a, b] = await src.read(1000, 100, [0, 1]);
     for (let i = 0; i < 100; i++) {
       expect(a[i]).toBeCloseTo(l[1000 + i], 4);
@@ -147,7 +147,7 @@ describe("loudness + limiter", () => {
       id: "s1", name: "s", originalName: "s.wav", sampleRate: sr, channels: 1, frames: info.frames, format: "pcm",
       bitsPerSample: 16, blockAlign: info.blockAlign, dataOffset: info.dataOffset, chunks: [], converted: false,
     };
-    const src = new WavSource(meta, blob);
+    const src = new WavSource(meta, { kind: "blob", blob });
     const p = newProject("r", sr);
     const t = newTrack("A", 0);
     t.clips = [{ id: "c", sourceId: "s1", channels: [0], srcStart: 0, length: sr, start: 0, gainDb: 0, fadeIn: 0, fadeOut: 0 }];

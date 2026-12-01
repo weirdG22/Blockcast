@@ -2,7 +2,9 @@
 import { useEffect, useRef, useState } from "react";
 import { getEngine } from "@/lib/engine";
 import { fmtClock, fmtLufs, play, runAction, stop } from "@/state/actions";
-import { closeProject, commit, useEditor } from "@/state/store";
+import { commit, useEditor } from "@/state/store";
+import { closeDocument, saveNow } from "@/state/document";
+import { canUseFolders } from "@/lib/desktop";
 import {
   IconBack, IconExport, IconFit, IconKeyboard, IconLink, IconLoop, IconPlay, IconRedo, IconScissors, IconSkipEnd,
   IconSkipStart, IconSliders, IconStop, IconTranscript, IconUndo, IconZoomIn, IconZoomOut,
@@ -108,6 +110,46 @@ function ProjectName() {
   );
 }
 
+/** Where the project lives and whether it is saved; also flags missing audio. */
+function DocStatus() {
+  const doc = useEditor((s) => s.doc);
+  const missing = useEditor((s) => s.missingMedia.length);
+  if (!doc) return null;
+  const time = doc.savedAt ? new Date(doc.savedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  let state: string;
+  let tone = "text-muted";
+  if (doc.readOnly) {
+    state = "Read-only";
+    tone = "text-warn";
+  } else if (doc.kind === "browser") state = "In this browser";
+  else if (doc.saving) state = "Saving…";
+  else if (doc.dirty) {
+    state = "Unsaved changes";
+    tone = "text-warn";
+  } else state = time ? `Saved ${time}` : "Saved";
+  return (
+    <div className="flex items-center gap-1.5">
+      <button
+        className="flex h-7 items-center gap-1.5 rounded-md border border-line bg-panel2 px-2 text-[11px] leading-none hover:border-[#3a4352]"
+        title={doc.kind === "browser" ? (canUseFolders ? "Stored inside this browser. Click to save as a project folder you can sync." : "Stored inside this browser") : `Project folder: ${doc.label}${doc.savedBy ? ` · last saved on ${doc.savedBy}` : ""}
+Ctrl+S saves now.`}
+        onClick={() => void saveNow()}
+      >
+        <span className={tone}>{state}</span>
+        {doc.kind === "browser" && canUseFolders && <span className="text-accent">· Save to folder…</span>}
+      </button>
+      {missing > 0 && (
+        <button
+          className="flex h-7 items-center rounded-md border border-danger/40 bg-danger/15 px-2 text-[11px] leading-none text-danger hover:bg-danger/25"
+          onClick={() => useEditor.setState({ dialog: "locate" })}
+        >
+          {missing} recording{missing === 1 ? "" : "s"} missing
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function Toolbar() {
   const playing = useEditor((s) => s.playing);
   const canUndo = useEditor((s) => s.past.length > 0);
@@ -120,8 +162,9 @@ export function Toolbar() {
   const icon = "w-8 px-0";
   return (
     <div className="flex h-14 min-w-0 shrink-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden border-b border-line bg-panel px-3 no-select [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
-      <Button variant="ghost" className={icon} onClick={() => { stop(); void closeProject(); }} title="Back to projects"><IconBack /></Button>
+      <Button variant="ghost" className={icon} onClick={() => { stop(); void closeDocument(); }} title="Back to projects"><IconBack /></Button>
       <ProjectName />
+      <DocStatus />
       <div className="mx-1.5 h-8 w-px bg-line" />
       <Button variant="ghost" className={icon} title="Skip to start (Home)" onClick={() => runAction("skipStart")}><IconSkipStart /></Button>
       <Button variant="primary" className="w-12 px-0" title="Play / Stop (Space)" onClick={() => (playing ? stop() : void play())}>

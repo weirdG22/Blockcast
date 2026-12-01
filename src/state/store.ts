@@ -7,9 +7,10 @@ import type { ImportedFile } from "@/lib/import";
 import { defaultKeymap, type Keymap } from "@/lib/keymap";
 import { projectLength, type ClipboardData } from "@/lib/project/ops";
 import type { Project, Selection, Transcript } from "@/lib/project/types";
-import { getStorage } from "@/lib/storage/local";
+import { getCache } from "@/lib/storage/local";
+import type { MissingSource } from "@/lib/media/resolve";
+import type { ConflictDialog, DocInfo, RecentEntry } from "./document";
 import { DEFAULT_DISPLAY, type DisplayOptions } from "@/components/timeline/draw";
-import type { ProjectSummary } from "@/lib/storage/types";
 
 export type Panel = "markers" | "cleanup" | "transcript" | "effects" | "history" | "info";
 
@@ -47,7 +48,14 @@ export interface PendingImport {
 }
 
 export interface EditorState {
-  projects: ProjectSummary[];
+  /** Recent projects (folders, desktop paths and browser-stored), newest first. */
+  recents: RecentEntry[];
+  /** Where the open project lives and its save state. */
+  doc: DocInfo | null;
+  /** Sync / save conflicts that need a decision. */
+  docDialog: ConflictDialog | null;
+  /** Sources whose audio hasn't been found on this machine. */
+  missingMedia: MissingSource[];
   project: Project | null;
   past: HistoryEntry[];
   future: HistoryEntry[];
@@ -69,14 +77,17 @@ export interface EditorState {
   keymap: Keymap;
   /** Timeline display toggles (View menu). */
   display: DisplayOptions;
-  dialog: null | "export" | "shortcuts" | "master" | "import";
+  dialog: null | "export" | "shortcuts" | "master" | "import" | "locate";
   pendingImport?: PendingImport;
   storagePersistent: boolean;
   savedAt?: number;
 }
 
 export const useEditor = create<EditorState>()(() => ({
-  projects: [],
+  recents: [],
+  doc: null,
+  docDialog: null,
+  missingMedia: [],
   project: null,
   past: [],
   future: [],
@@ -120,54 +131,37 @@ export function startJob(label: string, cancel?: () => void): { update: (f: numb
   };
 }
 
-/* ------------------------------------------------ persistence ------------------------------------------------ */
+/* ------------------------------------------------ persistence hooks ------------------------------------------------ */
 
-let saveTimer: ReturnType<typeof setTimeout> | undefined;
-function scheduleSave() {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => void saveNow(), 800);
-}
-
-export async function saveNow() {
-  const p = get().project;
-  if (!p) return;
-  const storage = await getStorage();
-  await storage.saveProject(p);
-  set({ savedAt: Date.now() });
-}
-
-export async function refreshProjects() {
-  const storage = await getStorage();
-  set({ projects: await storage.listProjects(), storagePersistent: storage.persistent });
+/** Project persistence lives in ./document.ts; it subscribes here to avoid an import cycle. */
+const changeListeners = new Set<(p: Project) => void>();
+export function onProjectChange(l: (p: Project) => void) {
+  changeListeners.add(l);
+  return () => changeListeners.delete(l);
 }
 
 export async function loadSettings() {
-  const storage = await getStorage();
-  const km = await storage.getSetting<Partial<Keymap>>("keymap");
+  const cache = await getCache();
+  const km = await cache.getSetting<Partial<Keymap>>("keymap");
   if (km) set({ keymap: { ...defaultKeymap(), ...km } });
-  const display = await storage.getSetting<Partial<DisplayOptions>>("display");
+  const display = await cache.getSetting<Partial<DisplayOptions>>("display");
   if (display) set({ display: { ...DEFAULT_DISPLAY, ...display } });
+  set({ storagePersistent: cache.filesPersistent });
 }
 
 export async function setDisplay(patch: Partial<DisplayOptions>) {
   const display = { ...get().display, ...patch };
   set({ display });
-  await (await getStorage()).setSetting("display", display);
+  await (await getCache()).setSetting("display", display);
 }
 
 export async function saveKeymap(km: Keymap) {
   set({ keymap: km });
-  const storage = await getStorage();
-  await storage.setSetting("keymap", km);
+  await (await getCache()).setSetting("keymap", km);
 }
 
-/* ------------------------------------------------ project lifecycle ------------------------------------------------ */
-
-export async function openProject(id: string) {
-  const storage = await getStorage();
-  const p = await storage.loadProject(id);
-  if (!p) return toast("Project not found", "error");
-  const transcripts = Object.fromEntries((await storage.getTranscripts(id)).map((t) => [t.key, t]));
+/** Put a freshly loaded project into the editor (history and analysis reset). */
+export function loadIntoEditor(p: Project, transcripts: Transcript[]) {
   set({
     project: p,
     past: [],
@@ -176,35 +170,18 @@ export async function openProject(id: string) {
     selection: { start: 0, end: 0, trackIds: [] },
     detections: [],
     features: undefined,
-    transcripts,
+    transcripts: Object.fromEntries(transcripts.map((t) => [t.key, t])),
     view: { ...get().view, scroll: 0 },
   });
-  const missing = await getEngine().openProject(p);
-  if (missing.length) toast(`${missing.length} audio file(s) are missing from browser storage.`, "error");
-  fitProjectAfterLayout();
+  const player = getEngine().player;
+  player.setProject(p, false);
+  player.setEnd(projectLength(p));
 }
 
-export function setNewProject(p: Project) {
-  getEngine().clear();
-  getEngine().player.setProject(p, false);
-  set({
-    project: p,
-    past: [],
-    future: [],
-    editVersion: 0,
-    selection: { start: 0, end: 0, trackIds: [] },
-    detections: [],
-    features: undefined,
-    transcripts: {},
-  });
-  scheduleSave();
-}
-
-export async function closeProject() {
-  await saveNow();
-  getEngine().clear();
-  set({ project: null, past: [], future: [], detections: [], features: undefined, transcripts: {} });
-  await refreshProjects();
+/** Replace the project without an undo entry and without marking it changed (e.g. revision bump after save). */
+export function replaceProjectSilently(fn: (p: Project) => Project) {
+  const { project } = get();
+  if (project) set({ project: fn(project) });
 }
 
 /* ------------------------------------------------ editing ------------------------------------------------ */
@@ -213,9 +190,15 @@ export async function closeProject() {
  * Apply an edit. `timeline` = false for changes that don't move audio in time (mute, gain, names),
  * so analysis results stay valid.
  */
+function blockedReadOnly(): boolean {
+  if (!get().doc?.readOnly) return false;
+  toast("This project is open read-only (it's open on another computer). Reopen it and choose \"Edit here anyway\" to make changes.", "error");
+  return true;
+}
+
 export function commit(label: string, fn: (p: Project) => Project, opts: { timeline?: boolean } = {}) {
   const { project, past } = get();
-  if (!project) return;
+  if (!project || blockedReadOnly()) return;
   const next = fn(project);
   if (next === project) return;
   const timeline = opts.timeline ?? true;
@@ -231,7 +214,7 @@ export function commit(label: string, fn: (p: Project) => Project, opts: { timel
 /** Update without an undo entry (e.g. while dragging a fader; call commit on release). */
 export function patchProject(fn: (p: Project) => Project) {
   const { project } = get();
-  if (!project) return;
+  if (!project || blockedReadOnly()) return;
   const next = fn(project);
   set({ project: next });
   afterChange(next);
@@ -241,7 +224,7 @@ function afterChange(p: Project) {
   const player = getEngine().player;
   player.setProject(p, true);
   player.setEnd(projectLength(p));
-  scheduleSave();
+  for (const l of changeListeners) l(p);
 }
 
 export function undo() {

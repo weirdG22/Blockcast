@@ -6,6 +6,7 @@
  */
 import { Biquad, biquadCoefs } from "@/lib/audio/dsp";
 import { WavSource } from "@/lib/audio/source";
+import type { MediaHandle } from "@/lib/media/reader";
 import type { SourceMeta, TranscriptWord } from "@/lib/project/types";
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -14,7 +15,7 @@ export interface TranscribeRequest {
   type: "transcribe";
   id: string;
   meta: SourceMeta;
-  blob: Blob;
+  media: MediaHandle;
   channels: number[];
   model: string;
   language?: string;
@@ -96,10 +97,10 @@ self.onmessage = async (e: MessageEvent<TranscribeRequest | { type: "cancel"; id
     cancelled.add(req.id);
     return;
   }
-  const { id, meta, blob, channels } = req;
+  const { id, meta, media, channels } = req;
   try {
     const asr = await loadModel(req.model, id);
-    const src = new WavSource(meta, blob, 8);
+    const src = new WavSource(meta, media, 8);
     const sr = meta.sampleRate;
     const lp = [new Biquad(biquadCoefs("lowpass", sr, 7200, 0.54), 1), new Biquad(biquadCoefs("lowpass", sr, 7200, 1.31), 1)];
     const words: TranscriptWord[] = [];

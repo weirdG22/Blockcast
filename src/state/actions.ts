@@ -11,7 +11,8 @@ import type { TimelineFeatures } from "@/lib/analysis/features";
 import type { MasterOptions, MasterResult } from "@/lib/analysis/loudness";
 import type { ExportOptions } from "@/lib/audio/export";
 import { getEngine } from "@/lib/engine";
-import { defaultChannelGroups, readAudioFile, type ChannelGroup, type ImportedFile } from "@/lib/import";
+import { defaultChannelGroups, pickAudioFiles, readAudioFile, type AudioInput, type ChannelGroup, type ImportedFile } from "@/lib/import";
+import { AUDIO_EXT } from "@/lib/media/resolve";
 import { runJob } from "@/lib/jobs";
 import type { ActionId } from "@/lib/keymap";
 import { newProject, newTrack, uid } from "@/lib/project/defaults";
@@ -22,14 +23,21 @@ import {
 import type { Marker, Project, Track, Transcript } from "@/lib/project/types";
 import { PROVIDERS } from "@/lib/transcription/providers";
 import { transcriptKey } from "@/lib/transcription/timeline";
-import { getStorage } from "@/lib/storage/local";
+import { getCache } from "@/lib/storage/local";
+import { closeDocument, newDocument, saveNow, saveTranscripts } from "./document";
 import {
-  closeProject, commit, ensureVisible, fitProject, fitProjectAfterLayout, redo, refreshProjects, saveNow, setCursor, setNewProject, setSelection, startJob,
+  commit, ensureVisible, fitProject, fitProjectAfterLayout, redo, setCursor, setSelection, startJob,
   toast, undo, useEditor, zoom, zoomToRange,
 } from "./store";
 
 const S = () => useEditor.getState();
 const engine = () => getEngine();
+
+/** The project as workers should see it: source layouts as found on this machine. */
+function jobProject(): Project {
+  const p = S().project!;
+  return { ...p, sources: engine().effectiveMeta(p) };
+}
 
 function sr() {
   return S().project?.sampleRate ?? 48000;
@@ -248,7 +256,7 @@ export function runAction(id: ActionId) {
     case "export": return useEditor.setState({ dialog: "export" });
     case "podcastMaster": return useEditor.setState({ dialog: "master" });
     case "cleanup": useEditor.setState({ panel: "cleanup", panelOpen: true }); return void analyzeForCleanup();
-    case "save": return void saveNow().then(() => toast("Saved", "success"));
+    case "save": return void saveNow();
     case "shortcuts": return useEditor.setState({ dialog: "shortcuts" });
   }
 }
@@ -266,8 +274,16 @@ let filePickerHandler: (() => void) | undefined;
 export function registerFilePicker(fn: () => void) {
   filePickerHandler = fn;
 }
-export function openFilePicker() {
-  filePickerHandler?.();
+
+/** Import… : a picker that returns persistent file references where supported, else a plain file input. */
+export async function openFilePicker() {
+  try {
+    const picked = await pickAudioFiles(true);
+    if (picked === undefined) return filePickerHandler?.();
+    if (picked.length) await importFiles(picked);
+  } catch (e) {
+    toast(`Could not open files: ${(e as Error).message}`, "error");
+  }
 }
 
 let importResolver: ((groups: Record<string, ChannelGroup[]> | null) => void) | undefined;
@@ -277,48 +293,47 @@ export function resolveImportDialog(groups: Record<string, ChannelGroup[]> | nul
   importResolver = undefined;
 }
 
-export async function importFiles(files: File[]) {
-  const audio = files.filter((f) => /\.(wav|wave|bwf|mp3|m4a|aac|flac|ogg|opus|webm)$/i.test(f.name) || f.type.startsWith("audio/"));
-  if (!audio.length) return toast("No audio files found in the drop.", "error");
+export async function importFiles(inputs: AudioInput[]) {
+  const audio = inputs.filter((i) => AUDIO_EXT.test(i.file.name) || i.file.type.startsWith("audio/"));
+  if (!audio.length) return toast("No audio files found.", "error");
   let project = S().project;
+  let createdProject = false;
   const job = startJob(`Importing ${audio.length} file(s)`);
   try {
     const imported: ImportedFile[] = [];
     for (let i = 0; i < audio.length; i++) {
-      job.update(i / audio.length, `Reading ${audio[i].name}`);
+      job.update(i / audio.length, `Reading ${audio[i].file.name}`);
       const rate = project && project.sources.length ? project.sampleRate : imported[0]?.meta.sampleRate ?? null;
       imported.push(await readAudioFile(audio[i], rate));
     }
     if (!project) {
-      const name = audio[0].name.replace(/\.[^.]+$/, "");
+      const name = audio[0].file.name.replace(/\.[^.]+$/, "");
       project = newProject(name, imported[0].meta.sampleRate);
-      setNewProject(project);
+      await newDocument(project);
+      createdProject = true;
     } else if (!project.sources.length && project.sampleRate !== imported[0].meta.sampleRate) {
       commit("Set sample rate", (p) => ({ ...p, sampleRate: imported[0].meta.sampleRate }), { timeline: false });
     }
-    // Register immediately (play/edit straight from the dropped file while it copies to storage).
     const peakDb: Record<string, number[]> = {};
     for (let i = 0; i < imported.length; i++) {
       const f = imported[i];
-      engine().registerSource(f.meta, f.blob);
+      engine().registerSource(f.meta, f.handle);
       const cp = await engine().ensurePeaks(f.meta, (x) => job.update((i + x) / imported.length, `Building waveform: ${f.file.name}`));
       if (cp) peakDb[f.meta.id] = cp.map((v) => (v > 0 ? 20 * Math.log10(v) : -120));
     }
     job.done();
 
     let groups: Record<string, ChannelGroup[]> = {};
-    const needsDialog = imported.some((f) => f.meta.channels > 2);
-    if (needsDialog) {
+    if (imported.some((f) => f.meta.channels > 2)) {
       useEditor.setState({ dialog: "import", pendingImport: { files: imported, channelPeakDb: peakDb } });
       const res = await new Promise<Record<string, ChannelGroup[]> | null>((r) => (importResolver = r));
       if (!res) {
-        for (const f of imported) engine().sources.delete(f.meta.id);
-        // Don't leave behind an empty project that was only created for this import.
+        for (const f of imported) engine().unregister(f.meta.id);
+        // Do not leave behind an empty project that was only created for this import.
         const cur = S().project;
-        if (cur && !cur.tracks.length && !cur.sources.length) {
-          await closeProject();
-          await (await getStorage()).deleteProject(cur.id);
-          await refreshProjects();
+        if (createdProject && cur && !cur.tracks.length) {
+          await closeDocument();
+          await (await getCache()).deleteBrowserProject(cur.id);
         }
         return;
       }
@@ -327,8 +342,7 @@ export async function importFiles(files: File[]) {
       for (const f of imported) groups[f.meta.id] = defaultChannelGroups(f, peakDb[f.meta.id]);
     }
     finalizeImport(imported, groups, peakDb);
-    // Copy into browser storage in the background so the project survives reloads.
-    void persistSources(imported);
+    await rememberSources(S().project!.id, imported);
   } catch (e) {
     job.done();
     toast(`Import failed: ${e instanceof Error ? e.message : String(e)}`, "error");
@@ -372,20 +386,27 @@ function finalizeImport(imported: ImportedFile[], groups: Record<string, Channel
   fitProjectAfterLayout();
 }
 
-async function persistSources(imported: ImportedFile[]) {
-  const storage = await getStorage();
-  const job = startJob("Saving audio to browser storage");
+/**
+ * Remember where each file lives on this machine. Audio is referenced, not copied; only browsers that
+ * cannot keep a reference to a file (Firefox/Safari) get a private copy so the project survives a reload.
+ */
+async function rememberSources(projectId: string, imported: ImportedFile[]) {
+  const cache = await getCache();
+  const needCopy = imported.filter((f) => !f.location && f.meta.original?.direct !== false);
+  for (const f of imported) if (f.location) await cache.setMedia(projectId, f.meta.id, f.location);
+  if (!needCopy.length) return;
+  const job = startJob("Keeping a copy of the audio in this browser");
   try {
-    for (let i = 0; i < imported.length; i++) {
-      const f = imported[i];
-      await storage.putSourceFile(f.meta.id, f.blob, (x) => job.update((i + x) / imported.length));
-      // Switch to the stored copy so the original file handle can go away.
-      const stored = await storage.getSourceFile(f.meta.id);
-      if (stored) engine().registerSource(f.meta, stored);
+    for (let i = 0; i < needCopy.length; i++) {
+      const f = needCopy[i];
+      const name = `${f.meta.id}.wav`;
+      await cache.putFile("sources", name, f.file, (x) => job.update((i + x) / needCopy.length));
+      await cache.setMedia(projectId, f.meta.id, { kind: "opfs", dir: "sources", name });
+      const stored = await cache.getFile("sources", name);
+      if (stored) engine().registerSource(f.meta, { kind: "blob", blob: stored });
     }
-    await saveNow();
   } catch (e) {
-    toast(`Could not save audio to browser storage: ${e instanceof Error ? e.message : e}`, "error");
+    toast(`Could not keep a copy of the audio: ${e instanceof Error ? e.message : e}`, "error");
   } finally {
     job.done();
   }
@@ -412,7 +433,7 @@ export async function ensureFeatures(): Promise<TimelineFeatures | undefined> {
   if (!project) return;
   if (features && features.version === editVersion) return features.data;
   let jobRef: ReturnType<typeof startJob> | undefined;
-  const handle = runJob<TimelineFeatures>({ type: "features", project, blobs: engine().blobs(project) }, (f, l) => jobRef?.update(f, l));
+  const handle = runJob<TimelineFeatures>({ type: "features", project: jobProject(), media: engine().handles(project) }, (f, l) => jobRef?.update(f, l));
   jobRef = startJob("Analyzing audio", handle.cancel);
   try {
     const data = await handle.promise;
@@ -508,7 +529,7 @@ export async function runPodcastMaster(options: MasterOptions): Promise<MasterRe
   if (!project) return;
   let jobRef: ReturnType<typeof startJob> | undefined;
   const handle = runJob<MasterResult>(
-    { type: "master", project, blobs: engine().blobs(project), options },
+    { type: "master", project: jobProject(), media: engine().handles(project), options },
     (f, label) => jobRef?.update(f, label),
   );
   jobRef = startJob("Podcast Master", handle.cancel);
@@ -545,7 +566,7 @@ export async function measureLoudness() {
   if (!project) return;
   let jobRef: ReturnType<typeof startJob> | undefined;
   const handle = runJob<{ integrated: number; range: number; samplePeakDb: number }>(
-    { type: "measure", project, blobs: engine().blobs(project) },
+    { type: "measure", project: jobProject(), media: engine().handles(project) },
     (f, label) => jobRef?.update(f, label),
   );
   jobRef = startJob("Measuring loudness", handle.cancel);
@@ -564,7 +585,7 @@ export async function exportAudio(options: ExportOptions, fileName: string) {
   const { project } = S();
   if (!project) return;
   let jobRef: ReturnType<typeof startJob> | undefined;
-  const handle = runJob<Blob>({ type: "export", project, blobs: engine().blobs(project), options }, (f, label) => jobRef?.update(f, label));
+  const handle = runJob<Blob>({ type: "export", project: jobProject(), media: engine().handles(project), options }, (f, label) => jobRef?.update(f, label));
   jobRef = startJob("Exporting", handle.cancel);
   try {
     const blob = await handle.promise;
@@ -643,15 +664,16 @@ export async function transcribeTracks(opts: { trackIds?: string[]; providerId: 
     }
   }
   if (!todo.size) return toast("Those tracks are already transcribed.");
-  const storage = await getStorage();
   let i = 0;
   for (const [key, item] of todo) {
-    const meta = project.sources.find((s) => s.id === item.sourceId);
     const src = engine().get(item.sourceId);
-    if (!meta || !src) continue;
+    if (!src) {
+      toast(`Skipped ${item.trackName}: its audio is not available on this machine.`, "error");
+      continue;
+    }
     let jobRef: ReturnType<typeof startJob> | undefined;
     const prefix = todo.size > 1 ? `[${i + 1}/${todo.size}] ${item.trackName}: ` : "";
-    const handle = provider.transcribe({ meta, blob: src.blob, channels: item.channels, language: opts.language }, opts.model, (f, label) => {
+    const handle = provider.transcribe({ meta: src.meta, media: src.handle, channels: item.channels, language: opts.language }, opts.model, (f, label) => {
       if (f < 0) toast(label ?? "");
       else jobRef?.update(f, prefix + (label ?? "Transcribing"));
     });
@@ -662,8 +684,8 @@ export async function transcribeTracks(opts: { trackIds?: string[]; providerId: 
         key, projectId: project.id, sourceId: item.sourceId, channels: item.channels, words,
         provider: provider.id, model: opts.model, createdAt: Date.now(),
       };
-      await storage.saveTranscript(t);
       useEditor.setState({ transcripts: { ...S().transcripts, [key]: t } });
+      await saveTranscripts();
     } catch (e) {
       if ((e as Error).message !== "cancelled") toast(`Transcription failed: ${(e as Error).message}`, "error");
       return;
