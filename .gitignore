@@ -13,3 +13,6 @@ out/
 .next-desktop/
 dist-electron/
 release/
+
+# native tools fetched/built by scripts/fetch-tools.mjs
+vendor/

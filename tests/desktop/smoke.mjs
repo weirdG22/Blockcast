@@ -26,7 +26,7 @@ const app = await electron.launch({
   executablePath: require("electron"),
   args: [root],
   timeout: 60000,
-  env: { ...process.env, PODCAST_EDITOR_USER_DATA: join(tmp, "profile"), ...(dev ? { ELECTRON_START_URL: "http://localhost:3000" } : {}) },
+  env: { ...process.env, PODCAST_EDITOR_USER_DATA: join(tmp, "profile"), PODCAST_EDITOR_MODELS_DIR: join(tmpdir(), "podcast-editor-test-models"), ...(dev ? { ELECTRON_START_URL: "http://localhost:3000" } : {}) },
 });
 const page = await app.firstWindow();
 page.on("pageerror", (e) => console.log("  [pageerror]", e.message));
@@ -138,6 +138,12 @@ try {
     const conv = await readdir(join(tmp, "profile", "converted")).catch(() => []);
     const st3 = await page.evaluate(() => window.__dev.state());
     check("MP3 import decoded by ffmpeg into the local cache", conv.some((n) => n.endsWith(".wav")) && st3.missing === 0, conv.join(", "));
+
+    // Native transcription with whisper.cpp (tiny model: downloads ~75 MB once into a shared test folder).
+    const t1 = Date.now();
+    const texts = await page.evaluate(() => window.__dev.transcribe("native-whisper", "tiny.en"));
+    const text = (texts[0] ?? "").toLowerCase();
+    check("native whisper.cpp transcribes speech", text.includes("welcome back") && text.includes("ripple"), `${Date.now() - t1} ms: "${text.slice(0, 90)}…"`);
   }
 } catch (e) {
   console.error(e);

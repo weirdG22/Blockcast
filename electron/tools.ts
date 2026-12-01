@@ -67,8 +67,7 @@ export interface Mp3Request {
   durationSec: number;
 }
 
-export function registerTools(ipc: IpcMain, tokenFor: (p: string) => string) {
-  void tokenFor;
+export function registerTools(ipc: IpcMain, pathForMediaUrl: (url: string) => string | undefined) {
   ipc.handle("ffmpeg:available", () => !!binPath("ffmpeg"));
 
   ipc.handle("ffmpeg:cached", async (_e, cacheName: string) => {
@@ -119,5 +118,5 @@ export function registerTools(ipc: IpcMain, tokenFor: (p: string) => string) {
     }
   });
 
-  registerWhisper(ipc);
+  registerWhisper(ipc, pathForMediaUrl);
 }

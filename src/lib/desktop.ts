@@ -79,7 +79,7 @@ export interface DesktopBridge {
       available(): Promise<boolean>;
       models(): Promise<WhisperModelInfo[]>;
       downloadModel(id: string): Promise<{ ok: boolean; error?: string }>;
-      transcribe(req: { jobId: string; mediaPath: string; channels: number[]; model: string; language?: string; offsetFrames?: number; sampleRate: number }): Promise<
+      transcribe(req: { jobId: string; mediaUrl: string; channels: number[]; model: string; language?: string; sampleRate: number }): Promise<
         { words: { text: string; start: number; end: number; confidence?: number }[] } | { error: string }
       >;
       cancel(jobId: string): void;

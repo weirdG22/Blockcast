@@ -585,6 +585,11 @@ if (process.env.NODE_ENV === "development" && typeof window !== "undefined") {
       const { exportAudio } = await import("./actions");
       await exportAudio({ format, bitsPerSample: 24, float: false, mp3Kbps: 128, mono: false, includeMarkers: true }, desktop!.fs.basename(path), path);
     },
+    transcribe: async (providerId: string, model: string) => {
+      const { transcribeTracks } = await import("./actions");
+      await transcribeTracks({ providerId, model, language: "en" });
+      return Object.values(S().transcripts).map((t) => t.words.map((w) => w.text).join("").trim());
+    },
     forgetMedia: async () => {
       const c = await getCache();
       const p = S().project!;

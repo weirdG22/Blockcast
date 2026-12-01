@@ -491,7 +491,13 @@ if (!app.requestSingleInstanceLock()) {
     protocol.handle("app", serveApp);
     protocol.handle("media", serveMedia);
     registerIpc();
-    registerTools(ipcMain, tokenFor);
+    registerTools(ipcMain, (url) => {
+      try {
+        return mediaTokens.get(new URL(url).pathname.replace(/^\/+/, ""));
+      } catch {
+        return undefined;
+      }
+    });
     buildMenu();
     createWindow();
     handleArgv(process.argv);

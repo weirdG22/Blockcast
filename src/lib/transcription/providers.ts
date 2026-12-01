@@ -4,6 +4,7 @@
  * provider (Deepgram, AssemblyAI, OpenAI…) can be added by implementing `TranscriptionProvider`
  * — typically by POSTing audio to a Next.js API route that holds the API key.
  */
+import { desktop } from "@/lib/desktop";
 import type { MediaHandle } from "@/lib/media/reader";
 import type { SourceMeta, TranscriptWord } from "@/lib/project/types";
 
@@ -79,4 +80,48 @@ const cloudPlaceholder: TranscriptionProvider = {
   },
 };
 
-export const PROVIDERS: TranscriptionProvider[] = [localWhisper, cloudPlaceholder];
+/** Desktop app: whisper.cpp (Metal on Apple Silicon, multi-threaded CPU on Windows). */
+const nativeWhisper: TranscriptionProvider = {
+  id: "native-whisper",
+  label: "Whisper (native, free)",
+  description:
+    "Runs privately on this computer with whisper.cpp: GPU-accelerated on Apple Silicon, multi-threaded on Windows. The model downloads once and is shared by all projects.",
+  models: [
+    { id: "base.en", label: "Base, English (142 MB, good balance)" },
+    { id: "small.en", label: "Small, English (466 MB, more accurate)" },
+    { id: "tiny.en", label: "Tiny, English (75 MB, fastest)" },
+    { id: "medium.en", label: "Medium, English (1.5 GB, best)" },
+    { id: "large-v3-turbo", label: "Large v3 Turbo, multilingual (1.6 GB)" },
+    { id: "base", label: "Base, multilingual (142 MB)" },
+  ],
+  available: !!desktop,
+  transcribe(input, model, onProgress) {
+    const d = desktop!;
+    const jobId = `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const off = d.tools.whisper.onProgress((p) => {
+      if (p.jobId === jobId || p.jobId === `download:${model}`) onProgress(p.fraction, p.label);
+    });
+    const promise = (async () => {
+      try {
+        if (input.media.kind !== "url") throw new Error("This recording isn't on disk; use the in-app Whisper provider for it.");
+        if (!(await d.tools.whisper.available())) throw new Error("whisper.cpp isn't bundled with this build. Use the in-app Whisper provider.");
+        const models = await d.tools.whisper.models();
+        if (!models.find((m) => m.id === model)?.downloaded) {
+          onProgress(0, "Downloading speech model (once)");
+          const dl = await d.tools.whisper.downloadModel(model);
+          if (!dl.ok) throw new Error(`Model download failed: ${dl.error}`);
+        }
+        const res = await d.tools.whisper.transcribe({
+          jobId, mediaUrl: input.media.url, channels: input.channels, model, language: input.language, sampleRate: input.meta.sampleRate,
+        });
+        if ("error" in res) throw new Error(res.error);
+        return res.words;
+      } finally {
+        off();
+      }
+    })();
+    return { promise, cancel: () => d.tools.whisper.cancel(jobId) };
+  },
+};
+
+export const PROVIDERS: TranscriptionProvider[] = desktop ? [nativeWhisper, localWhisper, cloudPlaceholder] : [localWhisper, cloudPlaceholder];
