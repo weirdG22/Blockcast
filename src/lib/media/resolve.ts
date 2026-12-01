@@ -127,10 +127,19 @@ async function openLocation(loc: MediaLocation, cache: LocalCache, requestPermis
   }
 }
 
-/** Get (or build) the decoded WAV for an encoded original. */
-async function convertedFor(meta: SourceMeta, projectRate: number, cache: LocalCache, original?: Blob | MediaReader): Promise<ResolvedMedia | undefined> {
+/** Get (or build) the decoded WAV for an encoded original: desktop ffmpeg cache first, then the browser cache. */
+async function convertedFor(
+  meta: SourceMeta,
+  projectRate: number,
+  cache: LocalCache,
+  original?: Blob | MediaReader,
+  originalPath?: string,
+): Promise<ResolvedMedia | undefined> {
   if (!meta.original) return undefined;
   const name = convertedCacheName(meta.original.fingerprint, projectRate);
+  const { decodeNative } = await import("@/lib/import");
+  const native = await decodeNative({ path: originalPath }, projectRate, name).catch(() => undefined);
+  if (native) return { handle: native, layout: layoutOf(await parseWav(openReader(native))) };
   let blob = await cache.getFile("converted", name);
   if (!blob && original) {
     const src = original instanceof Blob ? original : new Blob([await original.read(0, original.size)]);
@@ -174,7 +183,7 @@ export async function resolveProjectMedia(project: Project, opts: { requestPermi
       }
       if ("error" in opened) problem = opened.error;
       else {
-        const r = await acceptCandidate(meta, project.sampleRate, opened, cache, false);
+        const r = await acceptCandidate(meta, project.sampleRate, opened, cache, false, entry.location.kind === "path" ? entry.location.path : undefined);
         if (r.ok) {
           resolved.set(meta.id, r.media);
           continue;
@@ -221,13 +230,14 @@ async function acceptCandidate(
   opened: { handle: MediaHandle; reader: MediaReader },
   cache: LocalCache,
   allowSimilar: boolean,
+  originalPath?: string,
 ): Promise<{ ok: true; media: ResolvedMedia; similar?: string } | { ok: false; reason: string; similar?: boolean }> {
   const encoded = meta.original && !meta.original.direct;
   if (encoded) {
     const v = await verifyEncoded(meta, opened.reader);
     if (v === "similar" && !allowSimilar) return { ok: false, reason: "Different file contents than the one originally imported.", similar: true };
     const original = opened.handle.kind === "blob" ? opened.handle.blob : opened.reader;
-    const media = await convertedFor(meta, projectRate, cache, original);
+    const media = await convertedFor(meta, projectRate, cache, original, originalPath);
     if (!media) return { ok: false, reason: "Could not decode the file." };
     return { ok: true, media };
   }
@@ -267,7 +277,7 @@ export async function locateSource(project: Project, meta: SourceMeta, input: Lo
     opened = { handle: { kind: "blob", blob: file }, reader: readerFromBlob(file) };
     if (input.handle) location = { kind: "handle", handle: input.handle };
   }
-  const r = await acceptCandidate(meta, project.sampleRate, opened, cache, force);
+  const r = await acceptCandidate(meta, project.sampleRate, opened, cache, force, input.path);
   if (!r.ok) return { ok: false, reason: r.reason, canForce: !!r.similar };
   if (!location) {
     // No way to reference this file later (browser without file handles): keep a private copy.

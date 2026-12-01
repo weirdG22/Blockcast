@@ -110,6 +110,16 @@ try {
     const outSize = (await stat(out)).size;
     check("export streams to the chosen file", head.startsWith("RIFF") && head.endsWith("WAVE") && outSize > 1_000_000, `${(outSize / 1e6).toFixed(1)} MB`);
 
+    // MP3 through native ffmpeg: markers become ID3 chapters.
+    const mp3 = join(tmp, "episode.mp3");
+    const t0 = Date.now();
+    await page.evaluate((p) => window.__dev.exportTo(p, "mp3"), mp3);
+    const mp3Bytes = await readFile(mp3);
+    const chapters = (mp3Bytes.subarray(0, 20000).toString("latin1").match(/CHAP/g) ?? []).length;
+    const markerCount = await page.evaluate(() => document.querySelectorAll('[title*="drag to move"]').length);
+    check("MP3 export via ffmpeg has ID3 chapters for every marker", mp3Bytes.subarray(0, 3).toString() === "ID3" && chapters === markerCount && markerCount > 0, `${chapters} chapters, ${markerCount} markers, ${(mp3Bytes.length / 1e6).toFixed(1)} MB in ${Date.now() - t0} ms`);
+    check("no temporary render file left behind", !(await readdir(tmp)).some((n) => n.includes(".render.wav")));
+
     // Close (releases the lock) and reopen: audio is found again via this machine's media map.
     await page.evaluate(() => window.__dev.close());
     check("lock released on close", !(await readdir(folder)).includes(".lock"));
@@ -117,6 +127,17 @@ try {
     await page.waitForFunction(() => window.__dev.state().doc?.kind === "desktop", null, { timeout: 15000 });
     const st2 = await page.evaluate(() => window.__dev.state());
     check("reopened project finds its audio", st2.missing === 0, JSON.stringify(st2));
+
+    // Import an MP3: decoded once by ffmpeg into this computer's cache (not into the project or browser storage).
+    const ffmpeg = require("ffmpeg-static");
+    const srcMp3 = join(tmp, "interview.mp3");
+    await new Promise((res, rej) => require("node:child_process").execFile(ffmpeg, ["-y", "-i", sample("demo-speech.wav"), "-c:a", "libmp3lame", "-b:a", "96k", srcMp3], (e) => (e ? rej(e) : res())));
+    await page.evaluate(() => window.__dev.close());
+    await page.evaluate((p) => window.__dev.importPaths([p]), srcMp3);
+    await page.waitForFunction(() => window.__dev.state().doc && document.querySelectorAll("canvas").length >= 3, null, { timeout: 30000 });
+    const conv = await readdir(join(tmp, "profile", "converted")).catch(() => []);
+    const st3 = await page.evaluate(() => window.__dev.state());
+    check("MP3 import decoded by ffmpeg into the local cache", conv.some((n) => n.endsWith(".wav")) && st3.missing === 0, conv.join(", "));
   }
 } catch (e) {
   console.error(e);

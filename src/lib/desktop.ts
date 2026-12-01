@@ -58,8 +58,22 @@ export interface DesktopBridge {
   tools: {
     ffmpeg: {
       available(): Promise<boolean>;
-      /** Decode any audio file to a float WAV in the app's cache; returns the cache file's path. */
-      decodeToWav(inputPath: string, sampleRate: number): Promise<{ path: string } | { error: string }>;
+      /** Path of an already-decoded cache file, if present on this machine. */
+      cached(cacheName: string): Promise<string | undefined>;
+      /** Decode any audio file to a float WAV in the app's cache (named cacheName); returns its path. */
+      decodeToWav(inputPath: string, sampleRate: number, cacheName: string): Promise<{ path: string } | { error: string }>;
+      /** Encode a rendered WAV to MP3 with ID3 tags and chapters; deletes the WAV afterwards. */
+      encodeMp3(req: {
+        wavPath: string;
+        outPath: string;
+        kbps: number;
+        title?: string;
+        artist?: string;
+        album?: string;
+        chapters: { startMs: number; endMs: number; title: string }[];
+        durationSec: number;
+      }): Promise<{ ok: true } | { error: string }>;
+      onProgress(cb: (fraction: number) => void): () => void;
     };
     whisper: {
       available(): Promise<boolean>;

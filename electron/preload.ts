@@ -88,7 +88,14 @@ contextBridge.exposeInMainWorld("desktop", {
   tools: {
     ffmpeg: {
       available: () => ipcRenderer.invoke("ffmpeg:available"),
-      decodeToWav: (input: string, sampleRate: number) => ipcRenderer.invoke("ffmpeg:decode", input, sampleRate),
+      cached: (cacheName: string) => ipcRenderer.invoke("ffmpeg:cached", cacheName),
+      decodeToWav: (input: string, sampleRate: number, cacheName: string) => ipcRenderer.invoke("ffmpeg:decode", input, sampleRate, cacheName),
+      encodeMp3: (req: unknown) => ipcRenderer.invoke("ffmpeg:encodeMp3", req),
+      onProgress: (cb: (f: number) => void) => {
+        const h = (_e: unknown, f: number) => cb(f);
+        ipcRenderer.on("ffmpeg:progress", h);
+        return () => ipcRenderer.removeListener("ffmpeg:progress", h);
+      },
     },
     whisper: {
       available: () => ipcRenderer.invoke("whisper:available"),

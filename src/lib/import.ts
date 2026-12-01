@@ -130,15 +130,9 @@ export async function readAudioFile(input: AudioInput, projectRate: number | nul
   if (!direct) {
     // Decode once into the per-machine cache; keep the original's markers re-timed to the project rate.
     const rate = projectRate ?? 48000;
-    const cache = await getCache();
     const name = convertedCacheName(original.fingerprint, rate);
-    let blob = await cache.getFile("converted", name);
-    if (!blob) {
-      await cache.putFile("converted", name, await decodeEncoded(input, opened, rate));
-      blob = (await cache.getFile("converted", name))!;
-    }
-    handle = { kind: "blob", blob };
-    const convInfo = await parseWav(blob);
+    handle = (await decodeNative(input, rate, name)) ?? (await decodeInBrowser(opened, rate, name));
+    const convInfo = await parseWav(openReader(handle));
     if (info) {
       const ratio = rate / info.sampleRate;
       convInfo.markers = info.markers.map((m) => ({ ...m, position: Math.round(m.position * ratio) }));
@@ -149,7 +143,7 @@ export async function readAudioFile(input: AudioInput, projectRate: number | nul
     converted = true;
   }
   const pi = playInfo!;
-  const dataFingerprint = direct ? original.fingerprint : await fingerprint(readerFromBlob((handle as { blob: Blob }).blob), { offset: pi.dataOffset, length: pi.dataBytes });
+  const dataFingerprint = direct ? original.fingerprint : await fingerprint(openReader(handle), { offset: pi.dataOffset, length: pi.dataBytes });
   const meta: SourceMeta = {
     id: uid("src"),
     name: input.name.replace(/\.[^.]+$/, ""),
@@ -171,16 +165,32 @@ export async function readAudioFile(input: AudioInput, projectRate: number | nul
   return { meta, handle, info: pi, name: input.name, location };
 }
 
-/** Decode with native ffmpeg in the desktop app (fast, any format), else with the browser's decoder. */
-async function decodeEncoded(input: AudioInput, opened: { blob(): Promise<Blob> }, rate: number): Promise<Blob> {
-  if (input.path && desktop && (await desktop.tools.ffmpeg.available().catch(() => false))) {
-    const res = await desktop.tools.ffmpeg.decodeToWav(input.path, rate);
-    if ("path" in res) {
-      const reg = await desktop.media.register(res.path);
-      if (reg) return (await fetch(reg.url)).blob();
-    }
+/**
+ * Desktop: decode with native ffmpeg (any format, streamed, fast) into this computer's cache folder.
+ * Returns undefined where ffmpeg isn't available.
+ */
+export async function decodeNative(input: { path?: string }, rate: number, cacheName: string): Promise<MediaHandle | undefined> {
+  if (!desktop || !(await desktop.tools.ffmpeg.available().catch(() => false))) return undefined;
+  let p = await desktop.tools.ffmpeg.cached(cacheName);
+  if (!p && input.path) {
+    const res = await desktop.tools.ffmpeg.decodeToWav(input.path, rate, cacheName);
+    if ("error" in res) throw new Error(`Could not decode ${input.path}: ${res.error}`);
+    p = res.path;
   }
-  return decodeToWav(await opened.blob(), rate);
+  if (!p) return undefined;
+  const reg = await desktop.media.register(p);
+  return reg ? { kind: "url", url: reg.url, size: reg.size } : undefined;
+}
+
+/** Browser: decode with the Web Audio decoder into the private (OPFS) cache. */
+async function decodeInBrowser(opened: { blob(): Promise<Blob> }, rate: number, cacheName: string): Promise<MediaHandle> {
+  const cache = await getCache();
+  let blob = await cache.getFile("converted", cacheName);
+  if (!blob) {
+    await cache.putFile("converted", cacheName, await decodeToWav(await opened.blob(), rate));
+    blob = (await cache.getFile("converted", cacheName))!;
+  }
+  return { kind: "blob", blob };
 }
 
 /** Default channel → track layout. Mono/stereo files become one track; poly WAVs one track per channel. */

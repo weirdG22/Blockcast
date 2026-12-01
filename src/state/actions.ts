@@ -590,6 +590,8 @@ export async function exportAudio(options: ExportOptions, fileName: string, dest
   // Desktop: choose the destination first and stream straight to disk.
   let destPath: string | undefined = destination;
   let port: MessagePort | undefined;
+  let renderOptions = options;
+  let nativeMp3: { wavPath: string } | undefined;
   if (desktop) {
     const ext = options.format;
     destPath ??= await desktop.dialogs.saveFile({
@@ -598,13 +600,50 @@ export async function exportAudio(options: ExportOptions, fileName: string, dest
       filters: [{ name: ext === "mp3" ? "MP3 audio" : "WAV audio", extensions: [ext] }],
     });
     if (!destPath) return;
-    port = openDesktopExportSink(destPath);
+    if (ext === "mp3" && (await desktop.tools.ffmpeg.available().catch(() => false))) {
+      // Render a temporary WAV, then let native ffmpeg/LAME encode it (several times faster than in-app MP3).
+      nativeMp3 = { wavPath: desktop.fs.join(desktop.fs.dirname(destPath), `.${desktop.fs.basename(destPath)}.render.wav`) };
+      renderOptions = { ...options, format: "wav", bitsPerSample: 24, float: false, includeMarkers: false };
+      port = openDesktopExportSink(nativeMp3.wavPath);
+    } else {
+      port = openDesktopExportSink(destPath);
+    }
   }
   let jobRef: ReturnType<typeof startJob> | undefined;
-  const handle = runJob<Blob>({ type: "export", project: jobProject(), media: engine().handles(project), options, port }, (f, label) => jobRef?.update(f, label));
+  const handle = runJob<Blob>(
+    { type: "export", project: jobProject(), media: engine().handles(project), options: renderOptions, port },
+    (f, label) => jobRef?.update(nativeMp3 ? f * 0.6 : f, nativeMp3 ? "Rendering" : label),
+  );
   jobRef = startJob("Exporting", handle.cancel);
   try {
     const blob = await handle.promise;
+    if (desktop && destPath && nativeMp3) {
+      const job = jobRef;
+      const off = desktop.tools.ffmpeg.onProgress((f) => job.update(0.6 + f * 0.4, "Encoding MP3"));
+      try {
+        const sr = project.sampleRate;
+        const start = options.range?.start ?? 0;
+        const end = options.range?.end ?? projectLength(project);
+        const markers = options.includeMarkers ? project.markers.filter((m) => m.time >= start && m.time < end) : [];
+        const res = await desktop.tools.ffmpeg.encodeMp3({
+          wavPath: nativeMp3.wavPath,
+          outPath: destPath,
+          kbps: options.mp3Kbps,
+          title: options.title,
+          artist: options.artist,
+          album: options.album,
+          durationSec: (end - start) / sr,
+          chapters: markers.map((m, i) => ({
+            startMs: ((m.time - start) / sr) * 1000,
+            endMs: (((i + 1 < markers.length ? markers[i + 1].time : end) - start) / sr) * 1000,
+            title: m.label,
+          })),
+        });
+        if ("error" in res) throw new Error(res.error);
+      } finally {
+        off();
+      }
+    }
     if (desktop && destPath) {
       const st = await desktop.fs.stat(destPath);
       toast(`Exported ${desktop.fs.basename(destPath)}${st ? ` (${(st.size / 1024 / 1024).toFixed(1)} MB)` : ""}`, "success");
@@ -615,6 +654,7 @@ export async function exportAudio(options: ExportOptions, fileName: string, dest
     }
   } catch (e) {
     if ((e as Error).message !== "cancelled") toast(`Export failed: ${(e as Error).message}`, "error");
+    if (desktop && nativeMp3) void desktop.fs.remove(nativeMp3.wavPath);
   } finally {
     jobRef.done();
   }
