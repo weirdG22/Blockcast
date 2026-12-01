@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - os: windows-latest # x64 installer (NSIS)
-          - os: macos-14 # Apple Silicon (dmg + zip), whisper.cpp built with Metal
+          - os: macos-latest # Apple Silicon (dmg + zip), whisper.cpp built with Metal
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
