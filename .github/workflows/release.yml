@@ -1,0 +1,37 @@
+name: Desktop release
+
+# Push a version tag to build installers and publish a GitHub Release:
+#   npm version patch && git push --follow-tags
+# Installed apps check this repository's releases for updates.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest # x64 installer (NSIS)
+          - os: macos-14 # Apple Silicon (dmg + zip), whisper.cpp built with Metal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Native tools (whisper.cpp)
+        run: node scripts/fetch-tools.mjs
+      - name: Build app
+        run: npm run desktop:build
+      - name: Package and publish
+        run: npx electron-builder --config electron-builder.config.cjs --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

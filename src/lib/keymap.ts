@@ -13,7 +13,8 @@ export type ActionId =
   | "duck" | "fadeIn" | "fadeOut"
   | "selectAll" | "selectNone" | "addMarker" | "addMarkerAtPlayhead"
   | "zoomIn" | "zoomOut" | "zoomNormal" | "zoomSel" | "zoomFit"
-  | "toggleSyncLock" | "import" | "export" | "podcastMaster" | "cleanup" | "shortcuts" | "save";
+  | "toggleSyncLock" | "import" | "export" | "podcastMaster" | "cleanup" | "shortcuts" | "save"
+  | "newProject" | "openProject" | "saveAs" | "closeProject";
 
 export interface ActionDef {
   id: ActionId;
@@ -77,6 +78,10 @@ export const ACTIONS: ActionDef[] = [
   { id: "podcastMaster", label: "Podcast Master (loudness)", group: "Tools", keys: ["Ctrl+Shift+M"] },
   { id: "cleanup", label: "Find dead air / breaths / bumps", group: "Tools", keys: ["Ctrl+Alt+C"] },
   { id: "save", label: "Save now", group: "Tools", keys: ["Ctrl+S"] },
+  { id: "saveAs", label: "Save as (project folder)…", group: "Tools", keys: ["Ctrl+Shift+S"] },
+  { id: "newProject", label: "New project", group: "Tools", keys: ["Ctrl+N"] },
+  { id: "openProject", label: "Open project…", group: "Tools", keys: ["Ctrl+Shift+O"] },
+  { id: "closeProject", label: "Close project", group: "Tools", keys: ["Ctrl+W"] },
   { id: "shortcuts", label: "Keyboard shortcuts", group: "Tools", keys: ["Shift+/", "F1"] },
 ];
 

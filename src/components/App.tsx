@@ -48,7 +48,7 @@ export default function App() {
       if (!combo) return;
       const action = lookup.get(combo);
       if (!action) return;
-      if (!useEditor.getState().project && !["import", "shortcuts"].includes(action)) return;
+      if (!useEditor.getState().project && !["import", "shortcuts", "newProject", "openProject"].includes(action)) return;
       e.preventDefault();
       e.stopPropagation();
       runAction(action);

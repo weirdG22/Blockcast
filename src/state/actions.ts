@@ -25,7 +25,7 @@ import { PROVIDERS } from "@/lib/transcription/providers";
 import { transcriptKey } from "@/lib/transcription/timeline";
 import { getCache } from "@/lib/storage/local";
 import { desktop, openDesktopExportSink } from "@/lib/desktop";
-import { closeDocument, newDocument, saveNow, saveTranscripts } from "./document";
+import { closeDocument, newDocument, openProjectFolder, saveNow, saveToFolder, saveTranscripts } from "./document";
 import {
   commit, ensureVisible, fitProject, fitProjectAfterLayout, redo, setCursor, setSelection, startJob,
   toast, undo, useEditor, zoom, zoomToRange,
@@ -258,6 +258,10 @@ export function runAction(id: ActionId) {
     case "podcastMaster": return useEditor.setState({ dialog: "master" });
     case "cleanup": useEditor.setState({ panel: "cleanup", panelOpen: true }); return void analyzeForCleanup();
     case "save": return void saveNow();
+    case "saveAs": return void saveToFolder({ asCopy: S().doc?.kind !== "browser", nameSuffix: "" });
+    case "newProject": return void newDocument(newProject("Untitled episode"));
+    case "openProject": return void openProjectFolder();
+    case "closeProject": return void closeDocument();
     case "shortcuts": return useEditor.setState({ dialog: "shortcuts" });
   }
 }

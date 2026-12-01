@@ -19,7 +19,11 @@ function run(command, args, env = {}) {
 }
 
 async function buildElectron() {
-  const common = { bundle: true, platform: "node", target: "node22", format: "cjs", sourcemap: true, external: ["electron", "ffmpeg-static"], logLevel: "info" };
+  const repo = process.env.GITHUB_REPOSITORY;
+  const common = {
+    bundle: true, platform: "node", target: "node22", format: "cjs", sourcemap: true, external: ["electron", "ffmpeg-static"], logLevel: "info",
+    define: { "process.env.RELEASES_URL": JSON.stringify(repo ? `https://github.com/${repo}/releases/latest` : "") },
+  };
   await build({ ...common, entryPoints: ["electron/main.ts"], outfile: "dist-electron/main.js" });
   await build({ ...common, entryPoints: ["electron/preload.ts"], outfile: "dist-electron/preload.js" });
 }

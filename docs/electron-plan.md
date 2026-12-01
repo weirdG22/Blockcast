@@ -1,5 +1,7 @@
 # Desktop app plan (Electron)
 
+> **Status (2026-11-30):** Phases 0–4 are implemented. See the README for how to use, build and release. Not done yet: a Windows GPU (Vulkan/CUDA) whisper.cpp build; macOS builds run in CI only (no Mac available locally) and are untested on hardware.
+
 Goal: a desktop editor for **Windows and macOS** that stores projects as **real folders on disk**. A project can move between machines (cloud-sync folder, USB) and nothing depends on browser storage. The web version on Vercel keeps working from the same codebase.
 
 ## Why Electron (not Tauri)
