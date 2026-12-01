@@ -5,6 +5,7 @@
  * ≤30 s windows that are split at the quietest moment, so long files never need to fit in memory.
  */
 import { Biquad, biquadCoefs } from "@/lib/audio/dsp";
+import { applyQuiet, type QuietRange } from "@/lib/audio/quiet";
 import { WavSource } from "@/lib/audio/source";
 import type { MediaHandle } from "@/lib/media/reader";
 import type { SourceMeta, TranscriptWord } from "@/lib/project/types";
@@ -19,6 +20,7 @@ export interface TranscribeRequest {
   channels: number[];
   model: string;
   language?: string;
+  quiet?: QuietRange[];
 }
 
 const TARGET_SR = 16000;
@@ -58,10 +60,11 @@ async function loadModel(model: string, id: string): Promise<Asr> {
 }
 
 /** Read [start, start+frames) as mono 16 kHz. Lowpass first to avoid aliasing. */
-async function readMono16k(src: WavSource, channels: number[], start: number, frames: number, lp: Biquad[]): Promise<Float32Array> {
+async function readMono16k(src: WavSource, channels: number[], start: number, frames: number, lp: Biquad[], quiet?: QuietRange[]): Promise<Float32Array> {
   const data = await src.readUncached(start, frames, channels);
   const mono = new Float32Array(frames);
   for (const d of data) for (let i = 0; i < frames; i++) mono[i] += d[i] / data.length;
+  if (quiet?.length) applyQuiet(mono, start, quiet, Math.round(src.meta.sampleRate * 0.03));
   for (const f of lp) f.process([mono]);
   const ratio = src.meta.sampleRate / TARGET_SR;
   const outLen = Math.floor(frames / ratio);
@@ -115,7 +118,7 @@ self.onmessage = async (e: MessageEvent<TranscribeRequest | { type: "cancel"; id
       const need = MAX_WINDOW_S * TARGET_SR;
       while (buf.length < need && bufFramesRead < total) {
         const n = Math.min(sr * 10, total - bufFramesRead);
-        const chunk = await readMono16k(src, channels, bufFramesRead, n, lp);
+        const chunk = await readMono16k(src, channels, bufFramesRead, n, lp, req.quiet);
         const merged = new Float32Array(buf.length + chunk.length);
         merged.set(buf);
         merged.set(chunk, buf.length);

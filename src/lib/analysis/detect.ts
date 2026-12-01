@@ -4,7 +4,7 @@
  */
 import type { TimelineFeatures, TrackFeatures } from "./features";
 
-export type DetectionKind = "silence" | "breath" | "bump" | "click" | "filler";
+export type DetectionKind = "silence" | "breath" | "bump" | "click" | "filler" | "bleed";
 export type DetectionAction = "shorten" | "cut" | "duck" | "mute";
 
 export interface Detection {
@@ -19,6 +19,10 @@ export interface Detection {
   /** For "shorten": the sub-range that gets ripple-deleted. */
   cutStart?: number;
   cutEnd?: number;
+  /** For "duck": how far to turn down (default depends on the kind). */
+  gainDb?: number;
+  /** For "duck"/"mute": fade length at each edge (default 15 ms). */
+  rampSeconds?: number;
   enabled: boolean;
   label: string;
 }

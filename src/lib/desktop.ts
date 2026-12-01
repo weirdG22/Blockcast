@@ -79,7 +79,8 @@ export interface DesktopBridge {
       available(): Promise<boolean>;
       models(): Promise<WhisperModelInfo[]>;
       downloadModel(id: string): Promise<{ ok: boolean; error?: string }>;
-      transcribe(req: { jobId: string; mediaUrl: string; channels: number[]; model: string; language?: string; sampleRate: number }): Promise<
+      /** `quiet`: [start, end] seconds to silence before transcribing (other people's mic bleed). */
+      transcribe(req: { jobId: string; mediaUrl: string; channels: number[]; model: string; language?: string; sampleRate: number; quiet?: [number, number][] }): Promise<
         { words: { text: string; start: number; end: number; confidence?: number }[] } | { error: string }
       >;
       cancel(jobId: string): void;

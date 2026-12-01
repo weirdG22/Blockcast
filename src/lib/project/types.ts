@@ -159,6 +159,8 @@ export interface TranscriptWord {
   start: number;
   end: number;
   confidence?: number;
+  /** Multitrack: this mic only picked the word up from someone else's mic (hidden by default). */
+  bleed?: boolean;
 }
 
 export interface Transcript {
@@ -171,6 +173,8 @@ export interface Transcript {
   provider: string;
   model: string;
   createdAt: number;
+  /** Multitrack: transcribed with the other people's talk left out, so it contains no mic bleed. */
+  separated?: boolean;
 }
 
 export interface Selection {

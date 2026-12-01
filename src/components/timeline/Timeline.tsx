@@ -20,6 +20,7 @@ const DETECTION_COLORS: Record<string, string> = {
   bump: "248,113,113",
   click: "244,114,182",
   filler: "167,139,250",
+  bleed: "52,211,153",
 };
 
 function usePeaksVersion() {

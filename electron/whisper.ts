@@ -11,6 +11,7 @@ import { createWriteStream, existsSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { keptPieces, toSource, type Piece } from "../src/lib/audio/quiet";
 import { binPath, runFfmpeg } from "./tools";
 
 export const WHISPER_MODELS = [
@@ -36,6 +37,56 @@ interface TranscribeRequest {
   model: string;
   language?: string;
   sampleRate: number;
+  /** [start, end] seconds to silence before transcribing: other people's talk picked up by this mic. */
+  quiet?: [number, number][];
+}
+
+/**
+ * Cut [start, end]-second ranges out of a 16-bit mono WAV, packing what's left with short silent gaps,
+ * so Whisper hears only this mic's own speaker without long silences (which throw off its word timing).
+ * Returns the pieces (in the file's sample rate) for mapping word times back.
+ */
+async function packWithout(file: string, ranges: [number, number][]): Promise<{ pieces: Piece[]; rate: number }> {
+  const buf = await fsp.readFile(file);
+  let pos = 12;
+  let rate = 16000;
+  while (pos + 8 <= buf.length) {
+    const id = buf.toString("ascii", pos, pos + 4);
+    const size = buf.readUInt32LE(pos + 4);
+    if (id === "fmt ") rate = buf.readUInt32LE(pos + 12);
+    if (id === "data") {
+      const at = pos + 8;
+      const len = Math.min(size, buf.length - at) >> 1;
+      const pcm = new Int16Array(len);
+      for (let i = 0; i < len; i++) pcm[i] = buf.readInt16LE(at + i * 2);
+      const pieces = keptPieces(len, ranges.map(([x, y]) => [Math.round(x * rate), Math.round(y * rate)] as const), Math.round(rate * 0.5));
+      const total = pieces.length ? pieces[pieces.length - 1].out + pieces[pieces.length - 1].len : 0;
+      const out = Buffer.alloc(44 + total * 2);
+      out.write("RIFF", 0);
+      out.writeUInt32LE(36 + total * 2, 4);
+      out.write("WAVEfmt ", 8);
+      out.writeUInt32LE(16, 16);
+      out.writeUInt16LE(1, 20);
+      out.writeUInt16LE(1, 22);
+      out.writeUInt32LE(rate, 24);
+      out.writeUInt32LE(rate * 2, 28);
+      out.writeUInt16LE(2, 32);
+      out.writeUInt16LE(16, 34);
+      out.write("data", 36);
+      out.writeUInt32LE(total * 2, 40);
+      const fade = Math.round(rate * 0.01);
+      for (const p of pieces) {
+        for (let i = 0; i < p.len; i++) {
+          const g = Math.min(1, (i + 1) / fade, (p.len - i) / fade);
+          out.writeInt16LE(Math.round(pcm[p.src + i] * g), 44 + (p.out + i) * 2);
+        }
+      }
+      await fsp.writeFile(file, out);
+      return { pieces, rate };
+    }
+    pos += 8 + size + (size & 1);
+  }
+  throw new Error("Unexpected audio format from ffmpeg");
 }
 
 const running = new Map<string, ChildProcess[]>();
@@ -99,6 +150,13 @@ export function registerWhisper(ipc: IpcMain, pathForMediaUrl: (url: string) => 
         register: (p) => running.get(req.jobId)?.push(p),
       });
       if (cancelled.has(req.jobId)) throw new Error("cancelled");
+      // Multitrack: leave out the stretches where someone else is talking (their bleed on this mic).
+      const packed = req.quiet?.length ? await packWithout(wav, req.quiet) : undefined;
+      if (packed && !packed.pieces.length) return { words: [] };
+      const toSrc = (ms: number) => {
+        const sec = packed ? toSource(packed.pieces, Math.round((ms / 1000) * packed.rate)) / packed.rate : ms / 1000;
+        return Math.round(sec * req.sampleRate);
+      };
 
       // 2) whisper.cpp, one word per segment.
       const threads = Math.max(2, Math.min(16, os.availableParallelism?.() ?? os.cpus().length));
@@ -128,7 +186,7 @@ export function registerWhisper(ipc: IpcMain, pathForMediaUrl: (url: string) => 
         transcription?: { offsets: { from: number; to: number }; text: string }[];
       };
       const words = (json.transcription ?? [])
-        .map((s) => ({ text: s.text.replace(/\s+$/, ""), start: Math.round((s.offsets.from / 1000) * req.sampleRate), end: Math.round((s.offsets.to / 1000) * req.sampleRate) }))
+        .map((s) => ({ text: s.text.replace(/\s+$/, ""), start: toSrc(s.offsets.from), end: toSrc(s.offsets.to) }))
         .filter((w) => w.text.trim() && !/^\[.*\]$/.test(w.text.trim()))
         .map((w) => ({ ...w, text: w.text.startsWith(" ") ? w.text : ` ${w.text}` }));
       progress(1, "Transcribing");

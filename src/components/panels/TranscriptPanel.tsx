@@ -5,7 +5,7 @@ import { getEngine } from "@/lib/engine";
 import { mergeRanges } from "@/lib/project/ops";
 import { PROVIDERS } from "@/lib/transcription/providers";
 import { timelineWords, type TimelineWord } from "@/lib/transcription/timeline";
-import { deleteTimelineRanges, downloadBlob, fmtClock, seekTo, transcribeTracks } from "@/state/actions";
+import { deleteTimelineRanges, downloadBlob, fmtClock, markMicBleed, seekTo, transcribeTracks } from "@/state/actions";
 import { setSelection, useEditor, zoomToRange } from "@/state/store";
 import { Button, Field, Section, Select, cx } from "../ui";
 
@@ -48,9 +48,13 @@ export function TranscriptPanel() {
   const [sel, setSel] = useState<{ a: number; b: number } | null>(null);
   const [query, setQuery] = useState("");
   const [matchIdx, setMatchIdx] = useState(0);
+  const [showBleed, setShowBleed] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const words = useMemo(() => timelineWords(project, transcripts), [project, transcripts]);
+  const words = useMemo(() => timelineWords(project, transcripts, { showBleed }), [project, transcripts, showBleed]);
+  const bleedCount = useMemo(() => Object.values(transcripts).reduce((a, t) => a + t.words.filter((w) => w.bleed).length, 0), [transcripts]);
+  const multitrack = project.tracks.filter((t) => t.clips.length).length > 1;
+  const hasOlder = Object.values(transcripts).some((t) => !t.separated);
   const paras = useMemo(() => paragraphs(words, sr), [words, sr]);
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -180,7 +184,29 @@ export function TranscriptPanel() {
             </Button>
           )}
         </div>
-        {project.tracks.length > 1 && <p className="text-[11px] text-muted">Each track is transcribed separately, so speakers are labelled by track name.</p>}
+        {multitrack && (
+          <div className="space-y-1 text-[11px] text-muted">
+            <p>
+              Each mic is transcribed without the stretches where someone else is talking, so every word appears once,
+              under the person who said it. When people talk over each other, both keep their words.
+            </p>
+            {words.length > 0 && !transcribing && hasOlder && (
+              <div className="flex flex-wrap items-center gap-2 text-warn">
+                <span>
+                  Made before mic separation{bleedCount ? `: ${bleedCount} words hidden as bleed` : ""}. Redo for the best result, or
+                </span>
+                <button className="text-accent hover:underline" title="Hide words each mic only picked up from someone else" onClick={() => void markMicBleed()}>
+                  check for bleed
+                </button>
+                {bleedCount > 0 && (
+                  <button className="text-accent hover:underline" onClick={() => setShowBleed((v) => !v)}>
+                    {showBleed ? "hide them" : "show them"}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </Section>
 
       {words.length > 0 && (
@@ -226,7 +252,9 @@ export function TranscriptPanel() {
                         selRange && i >= selRange.a && i <= selRange.b && "bg-accent/40",
                         matches.includes(i) && "underline decoration-warn",
                         isFillerWord(w.text) && "text-warn",
+                        w.bleed && "text-muted line-through decoration-muted/50",
                       )}
+                      title={w.bleed ? "Picked up from another mic" : undefined}
                     >
                       {w.text}
                     </span>

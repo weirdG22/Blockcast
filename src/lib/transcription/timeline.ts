@@ -13,6 +13,8 @@ export interface TimelineWord {
   text: string;
   start: number;
   end: number;
+  /** Picked up from another person's mic (only present when showing bleed). */
+  bleed?: boolean;
 }
 
 export function transcriptKey(sourceId: string, channels: number[]) {
@@ -21,7 +23,7 @@ export function transcriptKey(sourceId: string, channels: number[]) {
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9']/g, "");
 
-export function timelineWords(project: Project, transcripts: Record<string, Transcript>): TimelineWord[] {
+export function timelineWords(project: Project, transcripts: Record<string, Transcript>, opts: { showBleed?: boolean } = {}): TimelineWord[] {
   const out: TimelineWord[] = [];
   const anySolo = project.tracks.some((t) => t.solo);
   for (const track of project.tracks) {
@@ -31,6 +33,7 @@ export function timelineWords(project: Project, transcripts: Record<string, Tran
       const tr = transcripts[key];
       if (!tr) continue;
       tr.words.forEach((w, i) => {
+        if (w.bleed && !opts.showBleed) return;
         const ranges = sourceRangeToTimeline(track, tr.sourceId, w.start, w.end);
         if (!ranges.length) return;
         // A word partly cut is shown at its first visible part.
@@ -44,18 +47,20 @@ export function timelineWords(project: Project, transcripts: Record<string, Tran
           text: w.text,
           start: ranges[0].start,
           end: ranges[ranges.length - 1].end,
+          bleed: w.bleed,
         });
       });
     }
   }
   out.sort((a, b) => a.start - b.start);
-  // Multitrack bleed: the same word picked up by two mics → keep one.
+  // Multitrack bleed: the same word picked up by two mics → keep one (the speaker's own, when known).
   const dedup: TimelineWord[] = [];
   for (const w of out) {
-    const dup = dedup
-      .slice(-6)
-      .find((d) => d.trackId !== w.trackId && norm(d.text) === norm(w.text) && Math.min(d.end, w.end) - Math.max(d.start, w.start) > (w.end - w.start) * 0.5);
-    if (!dup) dedup.push(w);
+    const di = dedup.findLastIndex(
+      (d, k) => k >= dedup.length - 6 && d.trackId !== w.trackId && norm(d.text) === norm(w.text) && Math.min(d.end, w.end) - Math.max(d.start, w.start) > (w.end - w.start) * 0.5,
+    );
+    if (di < 0) dedup.push(w);
+    else if (dedup[di].bleed && !w.bleed) dedup[di] = w;
   }
   return dedup;
 }

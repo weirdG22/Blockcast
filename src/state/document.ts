@@ -588,7 +588,44 @@ if (process.env.NODE_ENV === "development" && typeof window !== "undefined") {
     transcribe: async (providerId: string, model: string) => {
       const { transcribeTracks } = await import("./actions");
       await transcribeTracks({ providerId, model, language: "en" });
-      return Object.values(S().transcripts).map((t) => t.words.map((w) => w.text).join("").trim());
+      return Object.values(S().transcripts).map((t) => t.words.filter((w) => !w.bleed).map((w) => w.text).join("").trim());
+    },
+    /** Transcript as shown, per track, with seconds; `showBleed` includes hidden mic-bleed words. */
+    words: async (showBleed = false) => {
+      const { timelineWords } = await import("@/lib/transcription/timeline");
+      const sr = S().project!.sampleRate;
+      return timelineWords(S().project!, S().transcripts, { showBleed }).map((w) => ({ track: w.trackName, text: w.text.trim(), t: +(w.start / sr).toFixed(2), bleed: !!w.bleed }));
+    },
+    /** Who's talking: per track, the runs of own speech in seconds, plus the measured bleed offsets. */
+    speakers: async () => {
+      const { speakerMap } = await import("./actions");
+      const map = (await speakerMap())!;
+      const s = map.hop / map.sampleRate;
+      const names = Object.fromEntries(S().project!.tracks.map((t) => [t.id, t.name]));
+      const runs = map.own.map((own) => {
+        const out: [number, number][] = [];
+        for (let i = 0; i < own.length; ) {
+          if (!own[i]) { i++; continue; }
+          let e = i;
+          while (e < own.length && own[e]) e++;
+          out.push([+(i * s).toFixed(2), +(e * s).toFixed(2)]);
+          i = e;
+        }
+        return out;
+      });
+      return { tracks: map.trackIds.map((id) => names[id]), bleedDb: map.bleedDb.map((r) => r.map((x) => +x.toFixed(1))), runs };
+    },
+    /** Run the clean-up analysis with only "Reduce bleed" enabled; returns the suggestions in seconds. */
+    bleedSuggestions: async (reductionDb = -6) => {
+      const { analyzeForCleanup, DEFAULT_CLEANUP } = await import("./actions");
+      const off = { enabled: false };
+      await analyzeForCleanup({
+        silence: { ...DEFAULT_CLEANUP.silence, ...off }, breath: { ...DEFAULT_CLEANUP.breath, ...off }, bump: { ...DEFAULT_CLEANUP.bump, ...off },
+        fillers: { ...DEFAULT_CLEANUP.fillers, ...off }, bleed: { reductionDb, enabled: true },
+      });
+      const sr = S().project!.sampleRate;
+      const names = Object.fromEntries(S().project!.tracks.map((t) => [t.id, t.name]));
+      return S().detections.map((d) => ({ track: names[d.trackIds[0]], from: +(d.start / sr).toFixed(2), to: +(d.end / sr).toFixed(2), gainDb: d.gainDb }));
     },
     forgetMedia: async () => {
       const c = await getCache();

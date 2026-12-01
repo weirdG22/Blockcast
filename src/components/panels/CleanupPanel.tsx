@@ -1,15 +1,15 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { autoSilenceThreshold, detectBreaths, detectBumps, detectSilences, type Detection, type DetectionAction } from "@/lib/analysis/detect";
+import { autoSilenceThreshold, type Detection, type DetectionAction } from "@/lib/analysis/detect";
 import { getEngine } from "@/lib/engine";
 import {
-  analyzeForCleanup, applyDetections, clearRegionsInSelection, DEFAULT_CLEANUP, detectFillers, fmtClock, type CleanupParams,
+  analyzeForCleanup, applyDetections, clearRegionsInSelection, DEFAULT_CLEANUP, fmtClock, runDetectors, type CleanupParams,
 } from "@/state/actions";
 import { setSelection, useEditor, zoomToRange } from "@/state/store";
 import { Button, Section, Select, Slider, Toggle, cx } from "../ui";
 
-const KIND_LABEL: Record<string, string> = { silence: "Dead air", breath: "Breaths", bump: "Bumps", click: "Clicks", filler: "Filler words" };
-const KIND_COLOR: Record<string, string> = { silence: "#f59e0b", breath: "#22d3ee", bump: "#f87171", click: "#f472b6", filler: "#a78bfa" };
+const KIND_LABEL: Record<string, string> = { silence: "Dead air", breath: "Breaths", bump: "Bumps", click: "Clicks", filler: "Filler words", bleed: "Mic bleed" };
+const KIND_COLOR: Record<string, string> = { silence: "#f59e0b", breath: "#22d3ee", bump: "#f87171", click: "#f472b6", filler: "#a78bfa", bleed: "#34d399" };
 
 export function CleanupPanel() {
   const [params, setParams] = useState<CleanupParams>(DEFAULT_CLEANUP);
@@ -19,20 +19,14 @@ export function CleanupPanel() {
   const detVersion = useEditor((s) => s.detectionsVersion);
   const hasTranscript = useEditor((s) => Object.keys(s.transcripts).length > 0);
   const sr = useEditor((s) => s.project!.sampleRate);
+  const multitrack = useEditor((s) => s.project!.tracks.filter((t) => t.clips.length).length > 1);
   const stale = detections.length > 0 && detVersion !== editVersion;
   const ready = features && features.version === editVersion;
 
   // Re-run detectors instantly when parameters change (features are cached).
   useEffect(() => {
     if (!ready || !features) return;
-    const f = features.data;
-    const d: Detection[] = [];
-    if (params.silence.enabled) d.push(...detectSilences(f, params.silence));
-    if (params.breath.enabled) d.push(...detectBreaths(f, params.breath));
-    if (params.bump.enabled) d.push(...detectBumps(f, params.bump));
-    if (params.fillers.enabled) d.push(...detectFillers(params.fillers.padSeconds));
-    d.sort((a, b) => a.start - b.start);
-    useEditor.setState({ detections: d, detectionsVersion: editVersion });
+    useEditor.setState({ detections: runDetectors(features.data, params), detectionsVersion: editVersion });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params]);
 
@@ -95,6 +89,23 @@ export function CleanupPanel() {
         {!hasTranscript && <p className="text-[11px] text-warn">Needs a transcript — open the Transcript tab first.</p>}
         {hasTranscript && <p className="text-[11px] text-muted">Whisper tends to drop some fillers, so this may miss a few.</p>}
       </Section>
+      {multitrack && (
+        <Section title="Mic bleed (multitrack)">
+          <Toggle checked={params.bleed.enabled} onChange={(v) => p("bleed", { enabled: v })} label="Turn each mic down while someone else talks" />
+          <Slider
+            label="Turn down by"
+            value={-params.bleed.reductionDb}
+            min={3}
+            max={15}
+            step={1}
+            format={(v) => `${v} dB`}
+            onChange={(v) => p("bleed", { reductionDb: -v })}
+          />
+          <p className="text-[11px] text-muted">
+            Gentle on purpose: only while another person is clearly talking, never while people talk over each other, with slow fades. Separate from the transcript, which handles bleed on its own.
+          </p>
+        </Section>
+      )}
 
       <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-line bg-panel px-3 py-2">
         <Button variant="primary" onClick={() => void analyzeForCleanup(params)}>

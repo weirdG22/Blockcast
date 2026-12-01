@@ -8,6 +8,8 @@ import {
   type BreathParams, type BumpParams, type Detection, type SilenceParams,
 } from "@/lib/analysis/detect";
 import type { TimelineFeatures } from "@/lib/analysis/features";
+import { DEFAULT_BLEED, detectBleed, isOwnSpeech, speakerActivity, transcribeQuiet, type BleedParams, type SpeakerMap } from "@/lib/analysis/speakers";
+import type { QuietRange } from "@/lib/audio/quiet";
 import type { MasterOptions, MasterResult } from "@/lib/analysis/loudness";
 import type { ExportOptions } from "@/lib/audio/export";
 import { getEngine } from "@/lib/engine";
@@ -18,7 +20,7 @@ import type { ActionId } from "@/lib/keymap";
 import { newProject, newTrack, uid } from "@/lib/project/defaults";
 import {
   addGainRegion, addMarker, copyRange, paste, projectLength, rippleDelete, rippleDeleteMany,
-  sourceRangeToTimeline, splitAt, splitDelete, trimToRange, clearGainRegions,
+  sourceRangeToTimeline, splitAt, splitDelete, timelineRangeToSource, trimToRange, clearGainRegions,
 } from "@/lib/project/ops";
 import type { Marker, Project, Track, Transcript } from "@/lib/project/types";
 import { PROVIDERS } from "@/lib/transcription/providers";
@@ -425,6 +427,8 @@ export interface CleanupParams {
   breath: BreathParams & { enabled: boolean };
   bump: BumpParams & { enabled: boolean };
   fillers: { enabled: boolean; padSeconds: number };
+  /** Multitrack only, off by default: gently turn each mic down while someone else talks. */
+  bleed: BleedParams & { enabled: boolean };
 }
 
 export const DEFAULT_CLEANUP: CleanupParams = {
@@ -432,15 +436,30 @@ export const DEFAULT_CLEANUP: CleanupParams = {
   breath: { ...DEFAULT_BREATH, enabled: true },
   bump: { ...DEFAULT_BUMP, enabled: true },
   fillers: { enabled: true, padSeconds: 0.03 },
+  bleed: { ...DEFAULT_BLEED, enabled: false },
 };
 
-export async function ensureFeatures(): Promise<TimelineFeatures | undefined> {
+/** The clean-up detectors for these parameters, on already-computed features. */
+export function runDetectors(f: TimelineFeatures, params: CleanupParams): Detection[] {
+  const dets: Detection[] = [];
+  if (params.silence.enabled) dets.push(...detectSilences(f, params.silence));
+  if (params.breath.enabled) dets.push(...detectBreaths(f, params.breath));
+  if (params.bump.enabled) dets.push(...detectBumps(f, params.bump));
+  if (params.fillers.enabled) dets.push(...detectFillers(params.fillers.padSeconds));
+  if (params.bleed.enabled && f.tracks.length > 1) {
+    const names = Object.fromEntries((S().project?.tracks ?? []).map((t) => [t.id, t.name]));
+    dets.push(...detectBleed(speakerActivity(f), names, params.bleed));
+  }
+  return dets.sort((a, b) => a.start - b.start);
+}
+
+export async function ensureFeatures(label = "Analyzing audio"): Promise<TimelineFeatures | undefined> {
   const { project, features, editVersion } = S();
   if (!project) return;
   if (features && features.version === editVersion) return features.data;
   let jobRef: ReturnType<typeof startJob> | undefined;
   const handle = runJob<TimelineFeatures>({ type: "features", project: jobProject(), media: engine().handles(project) }, (f, l) => jobRef?.update(f, l));
-  jobRef = startJob("Analyzing audio", handle.cancel);
+  jobRef = startJob(label, handle.cancel);
   try {
     const data = await handle.promise;
     useEditor.setState({ features: { data, version: editVersion } });
@@ -456,12 +475,7 @@ export async function ensureFeatures(): Promise<TimelineFeatures | undefined> {
 export async function analyzeForCleanup(params: CleanupParams = DEFAULT_CLEANUP) {
   const f = await ensureFeatures();
   if (!f) return;
-  const dets: Detection[] = [];
-  if (params.silence.enabled) dets.push(...detectSilences(f, params.silence));
-  if (params.breath.enabled) dets.push(...detectBreaths(f, params.breath));
-  if (params.bump.enabled) dets.push(...detectBumps(f, params.bump));
-  if (params.fillers.enabled) dets.push(...detectFillers(params.fillers.padSeconds));
-  dets.sort((a, b) => a.start - b.start);
+  const dets = runDetectors(f, params);
   useEditor.setState({ detections: dets, detectionsVersion: S().editVersion, panel: "cleanup" });
 }
 
@@ -474,7 +488,7 @@ export function detectFillers(padSeconds: number): Detection[] {
     for (const tr of Object.values(transcripts)) {
       if (!track.clips.some((c) => c.sourceId === tr.sourceId && c.channels.join(",") === tr.channels.join(","))) continue;
       for (const w of tr.words) {
-        if (!isFillerWord(w.text)) continue;
+        if (w.bleed || !isFillerWord(w.text)) continue;
         for (const r of sourceRangeToTimeline(track, tr.sourceId, w.start, w.end)) {
           out.push({
             id: uid("fil"),
@@ -505,8 +519,8 @@ export function applyDetections(list: Detection[]) {
     let p = p0;
     for (const d of enabled) {
       if (d.action === "duck" || d.action === "mute") {
-        const db = d.kind === "breath" ? -15 : -20;
-        p = addGainRegion(p, d.trackIds, d.start, d.end, d.action, { gainDb: db, rampSeconds: 0.015, reason: d.label });
+        const db = d.gainDb ?? (d.kind === "breath" ? -15 : -20);
+        p = addGainRegion(p, d.trackIds, d.start, d.end, d.action, { gainDb: db, rampSeconds: d.rampSeconds ?? 0.015, reason: d.label });
       }
     }
     const cuts = enabled
@@ -730,6 +744,9 @@ export async function transcribeTracks(opts: { trackIds?: string[]; providerId: 
     }
   }
   if (!todo.size) return toast("Those tracks are already transcribed.");
+  // Multitrack: each mic is silenced while someone else is clearly talking, so Whisper only hears its own
+  // speaker (overlapping talk is left alone). Needs the who's-talking analysis first.
+  const map = project.tracks.filter((t) => t.clips.length).length > 1 ? await speakerMap() : undefined;
   let i = 0;
   for (const [key, item] of todo) {
     const src = engine().get(item.sourceId);
@@ -739,7 +756,8 @@ export async function transcribeTracks(opts: { trackIds?: string[]; providerId: 
     }
     let jobRef: ReturnType<typeof startJob> | undefined;
     const prefix = todo.size > 1 ? `[${i + 1}/${todo.size}] ${item.trackName}: ` : "";
-    const handle = provider.transcribe({ meta: src.meta, media: src.handle, channels: item.channels, language: opts.language }, opts.model, (f, label) => {
+    const quiet = map ? quietForTranscript(project, map, key, item.sourceId) : undefined;
+    const handle = provider.transcribe({ meta: src.meta, media: src.handle, channels: item.channels, language: opts.language, quiet }, opts.model, (f, label) => {
       if (f < 0) toast(label ?? "");
       else jobRef?.update(f, prefix + (label ?? "Transcribing"));
     });
@@ -748,7 +766,7 @@ export async function transcribeTracks(opts: { trackIds?: string[]; providerId: 
       const words = await handle.promise;
       const t: Transcript = {
         key, projectId: project.id, sourceId: item.sourceId, channels: item.channels, words,
-        provider: provider.id, model: opts.model, createdAt: Date.now(),
+        provider: provider.id, model: opts.model, createdAt: Date.now(), ...(quiet ? { separated: true } : {}),
       };
       useEditor.setState({ transcripts: { ...S().transcripts, [key]: t } });
       await saveTranscripts();
@@ -760,7 +778,69 @@ export async function transcribeTracks(opts: { trackIds?: string[]; providerId: 
     }
     i++;
   }
-  toast("Transcription finished.", "success");
+  const hidden = await markMicBleed({ quiet: true });
+  toast(`Transcription finished.${hidden ? ` Hid ${hidden} words that a mic only picked up from someone else.` : ""}`, "success");
+}
+
+/** Source-frame ranges of one transcript's audio where someone else is clearly talking (sorted, merged). */
+function quietForTranscript(project: Project, map: SpeakerMap, key: string, sourceId: string): QuietRange[] {
+  const out: { start: number; end: number }[] = [];
+  for (const track of project.tracks) {
+    if (!map.trackIds.includes(track.id) || !track.clips.some((c) => transcriptKey(c.sourceId, c.channels) === key)) continue;
+    for (const r of transcribeQuiet(map, track.id)) {
+      for (const s of timelineRangeToSource(track, r.start, r.end)) if (s.sourceId === sourceId) out.push({ start: s.start, end: s.end });
+    }
+  }
+  out.sort((a, b) => a.start - b.start);
+  const merged: QuietRange[] = [];
+  for (const r of out) {
+    const last = merged[merged.length - 1];
+    if (last && r.start <= last[1]) merged[merged.length - 1] = [last[0], Math.max(last[1], r.end)];
+    else merged.push([r.start, r.end]);
+  }
+  return merged;
+}
+
+/** Who's talking, for the current timeline (cached with the clean-up analysis). */
+export async function speakerMap(): Promise<SpeakerMap | undefined> {
+  const f = await ensureFeatures("Checking who's talking on each mic");
+  return f ? speakerActivity(f) : undefined;
+}
+
+/**
+ * Multitrack: flag transcript words that a mic only heard from another person's mic, so each word
+ * shows once, under the person who said it. Words where people talk over each other are kept on both.
+ * Returns how many words are now hidden.
+ */
+export async function markMicBleed(opts: { quiet?: boolean } = {}): Promise<number> {
+  const { project } = S();
+  if (!project || project.tracks.filter((t) => t.clips.length).length < 2 || !Object.keys(S().transcripts).length) return 0;
+  const map = await speakerMap();
+  if (!map || map.trackIds.length < 2) {
+    if (!opts.quiet) toast("Needs two or more audible tracks (check mute/solo).", "error");
+    return 0;
+  }
+  const next = { ...S().transcripts };
+  let hidden = 0;
+  for (const [key, tr] of Object.entries(next)) {
+    const track = project.tracks.find((t) => map.trackIds.includes(t.id) && t.clips.some((c) => transcriptKey(c.sourceId, c.channels) === key));
+    if (!track) continue;
+    // Transcribed with the other people's talk left out: nothing to second-guess (word times can be a
+    // little off, which would make this check hide real words).
+    if (tr.separated) continue;
+    const words = tr.words.map((w) => {
+      const ranges = sourceRangeToTimeline(track, tr.sourceId, w.start, w.end);
+      // Words whose audio was cut can't be checked: keep their previous verdict.
+      const bleed = ranges.length ? !isOwnSpeech(map, track.id, ranges) : !!w.bleed;
+      if (bleed) hidden++;
+      return bleed === !!w.bleed ? w : { ...w, bleed: bleed || undefined };
+    });
+    next[key] = { ...tr, words };
+  }
+  useEditor.setState({ transcripts: next });
+  await saveTranscripts();
+  if (!opts.quiet) toast(`Checked who's talking: ${hidden} words hidden as mic bleed.`, "success");
+  return hidden;
 }
 
 export function deleteTimelineRanges(ranges: { start: number; end: number }[], label: string) {
