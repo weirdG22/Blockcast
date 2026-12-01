@@ -3,10 +3,17 @@ name: Desktop release
 # Push a version tag to build installers and publish a GitHub Release:
 #   npm version patch && git push --follow-tags
 # Installed apps check this repository's releases for updates.
-# Running it manually (workflow_dispatch) builds installers as artifacts without publishing.
+# Pushes to main that touch packaging (and manual runs) do a test build: installers become workflow
+# artifacts and nothing is published.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/fetch-tools.mjs"
+      - "electron-builder.config.cjs"
+      - "electron/**"
   workflow_dispatch:
 
 permissions:
@@ -18,7 +25,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Create GitHub release
         run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Podcast Editor ${TAG#v}" --generate-notes
         env:
@@ -36,8 +43,8 @@ jobs:
           - os: macos-latest # Apple Silicon (dmg + zip), whisper.cpp built with Metal
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
