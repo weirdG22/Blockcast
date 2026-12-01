@@ -596,6 +596,9 @@ if (process.env.NODE_ENV === "development" && typeof window !== "undefined") {
       await c.deleteMediaForProject(p.id);
       for (const src of p.sources) await c.deleteFile("sources", `${src.id}.wav`);
     },
-    state: () => ({ doc: S().doc, dialog: S().docDialog?.kind, missing: S().missingMedia.length, revision: S().project?.revision }),
+    state: () => ({
+      doc: S().doc, dialog: S().docDialog?.kind, missing: S().missingMedia.length, revision: S().project?.revision,
+      media: S().project ? Object.values(getEngine().handles(S().project!)).map((h) => h.kind) : [],
+    }),
   };
 }

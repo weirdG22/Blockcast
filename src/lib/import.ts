@@ -98,15 +98,19 @@ export async function pickAudioFiles(multiple = true): Promise<AudioInput[] | un
  */
 /** Read access to an input: the File if we have one, else the desktop media protocol (no full load). */
 async function openInput(input: AudioInput): Promise<{ reader: MediaReader; handle: MediaHandle; blob(): Promise<Blob> }> {
+  // Desktop: prefer the path even when a File came with it (drops). Native tools (whisper.cpp, ffmpeg)
+  // read the file from disk and need a media:// URL, not an in-memory Blob.
+  if (input.path && desktop) {
+    const reg = await desktop.media.register(input.path);
+    if (reg) {
+      const handle: MediaHandle = { kind: "url", url: reg.url, size: reg.size };
+      return { reader: openReader(handle), handle, blob: async () => input.file ?? (await fetch(reg.url)).blob() };
+    }
+    if (!input.file) throw new Error(`Cannot read ${input.path}`);
+  }
   if (input.file) {
     const file = input.file;
     return { reader: readerFromBlob(file), handle: { kind: "blob", blob: file }, blob: async () => file };
-  }
-  if (input.path && desktop) {
-    const reg = await desktop.media.register(input.path);
-    if (!reg) throw new Error(`Cannot read ${input.path}`);
-    const handle: MediaHandle = { kind: "url", url: reg.url, size: reg.size };
-    return { reader: openReader(handle), handle, blob: async () => (await fetch(reg.url)).blob() };
   }
   throw new Error(`Cannot read ${input.name}`);
 }

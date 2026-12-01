@@ -96,14 +96,19 @@ const nativeWhisper: TranscriptionProvider = {
   ],
   available: !!desktop,
   transcribe(input, model, onProgress) {
+    // Audio that only exists in memory or browser storage (older projects): hand it to the in-app model.
+    if (input.media.kind !== "url") {
+      onProgress(-1, "This audio isn't a file on disk; using the in-app Whisper model instead");
+      return localWhisper.transcribe(input, "onnx-community/whisper-base_timestamped", onProgress);
+    }
     const d = desktop!;
+    const mediaUrl = input.media.url;
     const jobId = `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const off = d.tools.whisper.onProgress((p) => {
       if (p.jobId === jobId || p.jobId === `download:${model}`) onProgress(p.fraction, p.label);
     });
     const promise = (async () => {
       try {
-        if (input.media.kind !== "url") throw new Error("This recording isn't on disk; use the in-app Whisper provider for it.");
         if (!(await d.tools.whisper.available())) throw new Error("whisper.cpp isn't bundled with this build. Use the in-app Whisper provider.");
         const models = await d.tools.whisper.models();
         if (!models.find((m) => m.id === model)?.downloaded) {
@@ -112,7 +117,7 @@ const nativeWhisper: TranscriptionProvider = {
           if (!dl.ok) throw new Error(`Model download failed: ${dl.error}`);
         }
         const res = await d.tools.whisper.transcribe({
-          jobId, mediaUrl: input.media.url, channels: input.channels, model, language: input.language, sampleRate: input.meta.sampleRate,
+          jobId, mediaUrl, channels: input.channels, model, language: input.language, sampleRate: input.meta.sampleRate,
         });
         if ("error" in res) throw new Error(res.error);
         return res.words;

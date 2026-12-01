@@ -144,6 +144,19 @@ try {
     const texts = await page.evaluate(() => window.__dev.transcribe("native-whisper", "tiny.en"));
     const text = (texts[0] ?? "").toLowerCase();
     check("native whisper.cpp transcribes speech", text.includes("welcome back") && text.includes("ripple"), `${Date.now() - t1} ms: "${text.slice(0, 90)}…"`);
+
+    // Drag-and-drop / file-input imports arrive as a File that also has a path: they must still be read
+    // from disk, or native tools (whisper.cpp) can't see them.
+    await page.evaluate(() => window.__dev.close());
+    await page.waitForFunction(() => !window.__dev.state().doc);
+    await page.setInputFiles('input[type="file"][multiple]', sample("demo-speech.wav"));
+    await page.waitForFunction(() => window.__dev.state().doc && document.body.innerText.includes("demo-speech") && document.body.innerText.includes("1 track") && document.querySelectorAll("canvas").length >= 3, null, { timeout: 30000 });
+    const dropMedia = (await page.evaluate(() => window.__dev.state())).media;
+    check("dropped file is read from disk, not memory", dropMedia.length === 1 && dropMedia[0] === "url", JSON.stringify(dropMedia));
+    const dropTexts = await page.evaluate(() => window.__dev.transcribe("native-whisper", "tiny.en"));
+    const dropText = (dropTexts[0] ?? "").toLowerCase();
+    const usedFallback = await page.evaluate(() => document.body.innerText.includes("isn't a file on disk"));
+    check("dropped file transcribes with native whisper (read from disk)", dropText.includes("welcome back") && !usedFallback, dropText ? `"${dropText.slice(0, 60)}…"` : (await page.evaluate(() => document.body.innerText.split(/\n/).filter((l) => /fail|error|whisper|transcri|skipped/i.test(l)).join(" | ")) + ` · ${JSON.stringify(dropTexts)}`));
   }
 } catch (e) {
   console.error(e);
