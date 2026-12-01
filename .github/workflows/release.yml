@@ -48,7 +48,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - name: Install dependencies
+        # Retry once: postinstall downloads (Electron, ffmpeg) occasionally fail on shared runners.
+        run: npm ci || (sleep 20 && npm ci)
+        shell: bash
       - name: Native tools (whisper.cpp)
         run: node scripts/fetch-tools.mjs
       - name: Build app
