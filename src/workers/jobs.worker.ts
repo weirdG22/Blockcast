@@ -42,8 +42,8 @@ function provider(project: Project, media: Record<string, MediaHandle>): SourceP
 function portSink(port: MessagePort): ExportSink {
   return {
     write(d) {
-      const copy = d.slice();
-      port.postMessage({ type: "data", data: copy }, [copy.buffer]);
+      // Copied, not transferred: Electron main-process ports stall on transferred ArrayBuffers.
+      port.postMessage({ type: "data", data: d });
     },
     finish(mime) {
       return new Promise<Blob>((resolve, reject) => {

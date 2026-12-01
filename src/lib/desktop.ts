@@ -1,6 +1,6 @@
 /**
  * Bridge to the desktop (Electron) shell. `undefined` in the plain web app.
- * The preload script exposes exactly this API on `window.desktop`.
+ * The preload script (electron/preload.ts) exposes exactly this API on `window.desktop`.
  */
 
 export interface DesktopFileInfo {
@@ -8,6 +8,13 @@ export interface DesktopFileInfo {
   name: string;
   size: number;
   lastModified: number;
+}
+
+export interface WhisperModelInfo {
+  id: string;
+  label: string;
+  sizeMB: number;
+  downloaded: boolean;
 }
 
 export interface DesktopBridge {
@@ -28,12 +35,13 @@ export interface DesktopBridge {
 
   fs: {
     readText(path: string): Promise<{ text: string; lastModified: number } | undefined>;
-    /** Atomic: writes `<path>.tmp` then renames over the target. */
+    /** Atomic: writes a temp file then renames over the target. */
     writeText(path: string, text: string): Promise<void>;
     list(dir: string): Promise<string[]>;
     stat(path: string): Promise<{ size: number; lastModified: number; isDirectory: boolean } | undefined>;
     remove(path: string): Promise<void>;
     mkdir(path: string): Promise<void>;
+    reveal(path: string): Promise<void>;
     join(...parts: string[]): string;
     basename(path: string): string;
     dirname(path: string): string;
@@ -43,23 +51,41 @@ export interface DesktopBridge {
   media: {
     /** Allow the renderer (and workers) to read this file through `media://`. Returns its URL and size. */
     register(path: string): Promise<{ url: string; size: number } | undefined>;
-    /** Recursively find audio files in a folder (fast, done in the main process). */
+    /** Recursively find audio files in a folder (done in the main process). */
     scan(dir: string, opts?: { maxDepth?: number }): Promise<DesktopFileInfo[]>;
   };
 
-  /** Open a writable stream to a file chosen by the user; returns a port the jobs worker writes into. */
-  exportSink(path: string): Promise<MessagePort>;
+  tools: {
+    ffmpeg: {
+      available(): Promise<boolean>;
+      /** Decode any audio file to a float WAV in the app's cache; returns the cache file's path. */
+      decodeToWav(inputPath: string, sampleRate: number): Promise<{ path: string } | { error: string }>;
+    };
+    whisper: {
+      available(): Promise<boolean>;
+      models(): Promise<WhisperModelInfo[]>;
+      downloadModel(id: string): Promise<{ ok: boolean; error?: string }>;
+      transcribe(req: { jobId: string; mediaPath: string; channels: number[]; model: string; language?: string; offsetFrames?: number; sampleRate: number }): Promise<
+        { words: { text: string; start: number; end: number; confidence?: number }[] } | { error: string }
+      >;
+      cancel(jobId: string): void;
+      onProgress(cb: (p: { jobId: string; fraction: number; label?: string }) => void): () => void;
+    };
+  };
 
   /** Menu → renderer actions. */
   onMenu(cb: (action: string) => void): () => void;
-  /** Project folder passed on launch / via "Open with" / double-click. */
+  /** Project folder passed on launch / second instance / macOS open-file. */
   onOpenPath(cb: (path: string) => void): () => void;
-  /** Ask before closing the window when there are unsaved changes. */
+  /** The window is closing: flush work, then call closeReady(). */
+  onRequestClose(cb: () => void): () => void;
+  closeReady(): void;
+  /** Marks the window as having unsaved changes (macOS close-button dot). */
   setDirty(dirty: boolean): void;
 
-  tools?: {
-    ffmpeg?: { available(): Promise<boolean> };
-    whisper?: { available(): Promise<boolean> };
+  updates: {
+    onStatus(cb: (s: { state: "available" | "downloading" | "ready" | "error" | "none"; version?: string; percent?: number }) => void): () => void;
+    install(): void;
   };
 }
 
@@ -70,3 +96,13 @@ export const isDesktop = !!desktop;
 
 /** Real folders are available in the desktop app and in Chromium browsers (File System Access API). */
 export const canUseFolders = isDesktop || (typeof window !== "undefined" && "showDirectoryPicker" in window);
+
+/**
+ * Open a write stream to `path` in the main process. Returns a MessagePort to transfer to the jobs worker,
+ * which posts encoded bytes straight to disk. (Ports can't cross the context bridge, so this uses postMessage.)
+ */
+export function openDesktopExportSink(path: string): MessagePort {
+  const ch = new MessageChannel();
+  window.postMessage({ type: "desktop:export-sink", path }, "*", [ch.port2]);
+  return ch.port1;
+}

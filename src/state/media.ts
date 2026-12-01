@@ -119,10 +119,10 @@ export async function locateDropped(inputs: AudioInput[]) {
   const missing = S().missingMedia.map((m) => m.meta);
   let matched = 0;
   for (const input of inputs) {
-    const lname = input.file.name.toLowerCase();
+    const lname = input.name.toLowerCase();
     const meta =
       missing.find((m) => (m.original?.name ?? m.originalName).toLowerCase() === lname) ??
-      missing.find((m) => m.original && m.original.size === input.file.size);
+      missing.find((m) => !!input.file && m.original?.size === input.file.size);
     if (!meta) continue;
     if (await tryLocate(meta, input)) {
       matched++;

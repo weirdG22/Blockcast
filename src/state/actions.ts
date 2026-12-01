@@ -24,6 +24,7 @@ import type { Marker, Project, Track, Transcript } from "@/lib/project/types";
 import { PROVIDERS } from "@/lib/transcription/providers";
 import { transcriptKey } from "@/lib/transcription/timeline";
 import { getCache } from "@/lib/storage/local";
+import { desktop, openDesktopExportSink } from "@/lib/desktop";
 import { closeDocument, newDocument, saveNow, saveTranscripts } from "./document";
 import {
   commit, ensureVisible, fitProject, fitProjectAfterLayout, redo, setCursor, setSelection, startJob,
@@ -294,7 +295,7 @@ export function resolveImportDialog(groups: Record<string, ChannelGroup[]> | nul
 }
 
 export async function importFiles(inputs: AudioInput[]) {
-  const audio = inputs.filter((i) => AUDIO_EXT.test(i.file.name) || i.file.type.startsWith("audio/"));
+  const audio = inputs.filter((i) => AUDIO_EXT.test(i.name) || !!i.file?.type.startsWith("audio/"));
   if (!audio.length) return toast("No audio files found.", "error");
   let project = S().project;
   let createdProject = false;
@@ -302,12 +303,12 @@ export async function importFiles(inputs: AudioInput[]) {
   try {
     const imported: ImportedFile[] = [];
     for (let i = 0; i < audio.length; i++) {
-      job.update(i / audio.length, `Reading ${audio[i].file.name}`);
+      job.update(i / audio.length, `Reading ${audio[i].name}`);
       const rate = project && project.sources.length ? project.sampleRate : imported[0]?.meta.sampleRate ?? null;
       imported.push(await readAudioFile(audio[i], rate));
     }
     if (!project) {
-      const name = audio[0].file.name.replace(/\.[^.]+$/, "");
+      const name = audio[0].name.replace(/\.[^.]+$/, "");
       project = newProject(name, imported[0].meta.sampleRate);
       await newDocument(project);
       createdProject = true;
@@ -318,7 +319,7 @@ export async function importFiles(inputs: AudioInput[]) {
     for (let i = 0; i < imported.length; i++) {
       const f = imported[i];
       engine().registerSource(f.meta, f.handle);
-      const cp = await engine().ensurePeaks(f.meta, (x) => job.update((i + x) / imported.length, `Building waveform: ${f.file.name}`));
+      const cp = await engine().ensurePeaks(f.meta, (x) => job.update((i + x) / imported.length, `Building waveform: ${f.name}`));
       if (cp) peakDb[f.meta.id] = cp.map((v) => (v > 0 ? 20 * Math.log10(v) : -120));
     }
     job.done();
@@ -400,7 +401,8 @@ async function rememberSources(projectId: string, imported: ImportedFile[]) {
     for (let i = 0; i < needCopy.length; i++) {
       const f = needCopy[i];
       const name = `${f.meta.id}.wav`;
-      await cache.putFile("sources", name, f.file, (x) => job.update((i + x) / needCopy.length));
+      if (f.handle.kind !== "blob") continue;
+      await cache.putFile("sources", name, f.handle.blob, (x) => job.update((i + x) / needCopy.length));
       await cache.setMedia(projectId, f.meta.id, { kind: "opfs", dir: "sources", name });
       const stored = await cache.getFile("sources", name);
       if (stored) engine().registerSource(f.meta, { kind: "blob", blob: stored });
@@ -581,16 +583,36 @@ export async function measureLoudness() {
   }
 }
 
-export async function exportAudio(options: ExportOptions, fileName: string) {
+export async function exportAudio(options: ExportOptions, fileName: string, destination?: string) {
   const { project } = S();
   if (!project) return;
+  if (S().missingMedia.length && !confirm(`${S().missingMedia.length} recording(s) are missing and will be silent in the export. Export anyway?`)) return;
+  // Desktop: choose the destination first and stream straight to disk.
+  let destPath: string | undefined = destination;
+  let port: MessagePort | undefined;
+  if (desktop) {
+    const ext = options.format;
+    destPath ??= await desktop.dialogs.saveFile({
+      title: "Export",
+      defaultName: fileName,
+      filters: [{ name: ext === "mp3" ? "MP3 audio" : "WAV audio", extensions: [ext] }],
+    });
+    if (!destPath) return;
+    port = openDesktopExportSink(destPath);
+  }
   let jobRef: ReturnType<typeof startJob> | undefined;
-  const handle = runJob<Blob>({ type: "export", project: jobProject(), media: engine().handles(project), options }, (f, label) => jobRef?.update(f, label));
+  const handle = runJob<Blob>({ type: "export", project: jobProject(), media: engine().handles(project), options, port }, (f, label) => jobRef?.update(f, label));
   jobRef = startJob("Exporting", handle.cancel);
   try {
     const blob = await handle.promise;
-    downloadBlob(blob, fileName);
-    toast(`Exported ${fileName} (${(blob.size / 1024 / 1024).toFixed(1)} MB)`, "success");
+    if (desktop && destPath) {
+      const st = await desktop.fs.stat(destPath);
+      toast(`Exported ${desktop.fs.basename(destPath)}${st ? ` (${(st.size / 1024 / 1024).toFixed(1)} MB)` : ""}`, "success");
+      if (!destination) void desktop.fs.reveal(destPath);
+    } else {
+      downloadBlob(blob, fileName);
+      toast(`Exported ${fileName} (${(blob.size / 1024 / 1024).toFixed(1)} MB)`, "success");
+    }
   } catch (e) {
     if ((e as Error).message !== "cancelled") toast(`Export failed: ${(e as Error).message}`, "error");
   } finally {

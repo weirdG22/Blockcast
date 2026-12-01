@@ -1,0 +1,129 @@
+// End-to-end smoke tests for the desktop app, driven by Playwright's Electron support.
+//
+//   node tests/desktop/smoke.mjs          production build (app://), needs `npm run desktop:build` first
+//   node tests/desktop/smoke.mjs --dev    against `next dev` on :3000 with dev hooks: full project flow
+import { _electron as electron } from "playwright-core";
+import { createRequire } from "node:module";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+// No trailing separator: on Windows a trailing backslash escapes the closing quote of the argument.
+const root = fileURLToPath(new URL("../..", import.meta.url)).replace(/[\\/]+$/, "");
+const dev = process.argv.includes("--dev");
+const sample = (n) => join(root, "public", "dev-samples", n);
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  console.log(`${ok ? "✓" : "✗"} ${name}${detail ? `  (${detail})` : ""}`);
+  if (!ok) failures++;
+};
+
+const tmp = await mkdtemp(join(tmpdir(), "podcast-editor-test-"));
+const app = await electron.launch({
+  executablePath: require("electron"),
+  args: [root],
+  timeout: 60000,
+  env: { ...process.env, PODCAST_EDITOR_USER_DATA: join(tmp, "profile"), ...(dev ? { ELECTRON_START_URL: "http://localhost:3000" } : {}) },
+});
+const page = await app.firstWindow();
+page.on("pageerror", (e) => console.log("  [pageerror]", e.message));
+
+try {
+  await page.waitForSelector("text=Podcast Editor", { timeout: 30000 });
+  check("window loads the app", true, page.url());
+
+  const info = await page.evaluate(() => ({ has: !!window.desktop, platform: window.desktop?.platform, isolated: crossOriginIsolated }));
+  check("desktop bridge is exposed", info.has, info.platform);
+  check("page is cross-origin isolated", info.isolated);
+
+  // media:// with Range, from the page and from a worker
+  const media = await page.evaluate(async (p) => {
+    const reg = await window.desktop.media.register(p);
+    const head = await (await fetch(reg.url, { headers: { Range: "bytes=0-11" } })).arrayBuffer();
+    const tag = String.fromCharCode(...new Uint8Array(head, 0, 4)) + String.fromCharCode(...new Uint8Array(head, 8, 4));
+    const tail = await fetch(reg.url, { headers: { Range: `bytes=${reg.size - 4}-${reg.size - 1}` } });
+    const src = `fetch(${JSON.stringify(reg.url)}, { headers: { Range: "bytes=8-11" } }).then(r => r.arrayBuffer()).then(b => postMessage(String.fromCharCode(...new Uint8Array(b))), e => postMessage("ERR " + e))`;
+    const w = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+    const fromWorker = await new Promise((r) => (w.onmessage = (e) => r(e.data)));
+    return { size: reg.size, tag, tailStatus: tail.status, tailLen: (await tail.arrayBuffer()).byteLength, fromWorker };
+  }, sample("demo-speech.wav"));
+  check("media:// serves byte ranges", media.tag === "RIFFWAVE" && media.tailStatus === 206 && media.tailLen === 4, JSON.stringify(media));
+  check("media:// is readable from workers", media.fromWorker === "WAVE", media.fromWorker);
+
+  // Atomic file I/O
+  const fsres = await page.evaluate(async (dir) => {
+    const d = window.desktop;
+    const f = d.fs.join(dir, "a.json");
+    await d.fs.writeText(f, '{"v":1}');
+    await d.fs.writeText(f, '{"v":2}');
+    const read = await d.fs.readText(f);
+    const list = await d.fs.list(dir);
+    await d.fs.remove(f);
+    return { text: read?.text, list, after: await d.fs.stat(f) };
+  }, tmp);
+  check("atomic writes replace files and leave no temp files", fsres.text === '{"v":2}' && fsres.list.length === 1 && !fsres.after, JSON.stringify(fsres.list));
+
+  const scan = await page.evaluate((dir) => window.desktop.media.scan(dir), join(root, "public", "dev-samples"));
+  check("folder scan finds audio", scan.length >= 4, `${scan.length} files`);
+
+  if (dev) {
+    const hasHooks = await page.evaluate(() => !!window.__dev);
+    check("dev hooks available", hasHooks);
+
+    // Import by path: no copy, waveform built from the media protocol.
+    await page.evaluate((paths) => window.__dev.importPaths(paths), [sample("demo-host.wav"), sample("demo-guest.wav")]);
+    await page.waitForFunction(() => document.querySelectorAll("canvas").length >= 4, null, { timeout: 30000 });
+    const st1 = await page.evaluate(() => window.__dev.state());
+    check("imported two tracks by path", st1.missing === 0 && st1.doc?.kind === "browser", JSON.stringify(st1.doc?.kind));
+
+    // Save as a project folder in a "synced" directory.
+    const synced = join(tmp, "OneDrive");
+    await (await import("node:fs/promises")).mkdir(synced, { recursive: true });
+    await page.evaluate((p) => window.__dev.saveDesktop(p), synced);
+    const folders = await readdir(synced);
+    const folder = join(synced, folders[0]);
+    const files = await readdir(folder);
+    const total = (await Promise.all(files.map(async (f) => (await stat(join(folder, f))).size))).reduce((a, b) => a + b, 0);
+    check("project folder holds no audio", folders[0].endsWith(".podproj") && files.every((f) => !/\.wav$/i.test(f)) && total < 200_000, `${files.join(", ")} · ${total} bytes`);
+    check("lock file written while open", files.includes(".lock"));
+
+    // Remote change arriving through sync is picked up.
+    const pj = join(folder, "project.json");
+    const data = JSON.parse(await readFile(pj, "utf8"));
+    data.project.revision += 1;
+    data.project.name = "Renamed on MacBook";
+    data.project.savedBy = { id: "mac", name: "MacBook" };
+    data.project.updatedAt = Date.now();
+    await writeFile(pj, JSON.stringify(data));
+    await page.waitForFunction(() => document.body.innerText.includes("Renamed on MacBook"), null, { timeout: 15000 }).then(
+      () => check("remote save detected by the file watcher", true),
+      () => check("remote save detected by the file watcher", false),
+    );
+
+    // Export straight to disk through the MessagePort sink.
+    const out = join(tmp, "episode.wav");
+    await page.evaluate((p) => window.__dev.exportTo(p, "wav"), out);
+    const head = (await readFile(out)).subarray(0, 12).toString("latin1");
+    const outSize = (await stat(out)).size;
+    check("export streams to the chosen file", head.startsWith("RIFF") && head.endsWith("WAVE") && outSize > 1_000_000, `${(outSize / 1e6).toFixed(1)} MB`);
+
+    // Close (releases the lock) and reopen: audio is found again via this machine's media map.
+    await page.evaluate(() => window.__dev.close());
+    check("lock released on close", !(await readdir(folder)).includes(".lock"));
+    await page.evaluate((p) => window.__dev.openDesktop(p), folder);
+    await page.waitForFunction(() => window.__dev.state().doc?.kind === "desktop", null, { timeout: 15000 });
+    const st2 = await page.evaluate(() => window.__dev.state());
+    check("reopened project finds its audio", st2.missing === 0, JSON.stringify(st2));
+  }
+} catch (e) {
+  console.error(e);
+  failures++;
+} finally {
+  await app.close().catch(() => {});
+  await rm(tmp, { recursive: true, force: true }).catch(() => {});
+}
+console.log(failures ? `\n${failures} check(s) failed` : "\nAll desktop checks passed");
+process.exit(failures ? 1 : 0);

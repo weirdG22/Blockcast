@@ -13,6 +13,7 @@ import { MasterDialog } from "./dialogs/MasterDialog";
 import { ShortcutsDialog } from "./dialogs/ShortcutsDialog";
 import { LocateDialog } from "./dialogs/LocateDialog";
 import { DocConflictDialog } from "./dialogs/DocConflictDialog";
+import { DesktopIntegration } from "./DesktopIntegration";
 import { Toasts } from "./Toasts";
 
 function isTyping(el: EventTarget | null) {
@@ -122,6 +123,7 @@ export default function App() {
       {dialog === "shortcuts" && <ShortcutsDialog />}
       {dialog === "locate" && <LocateDialog />}
       <DocConflictDialog />
+      <DesktopIntegration />
       <Toasts />
     </div>
   );

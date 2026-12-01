@@ -8,11 +8,16 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "gen:samples": "node scripts/generate-samples.mjs"
+    "gen:samples": "node scripts/generate-samples.mjs",
+    "desktop:dev": "node scripts/desktop.mjs dev",
+    "desktop:build": "node scripts/desktop.mjs web && node scripts/desktop.mjs electron",
+    "desktop:start": "node scripts/desktop.mjs start",
+    "test:desktop": "node scripts/desktop.mjs electron && node tests/desktop/smoke.mjs"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
     "@huggingface/transformers": "^4.3.2",
+    "electron-updater": "^6.8.11",
     "idb": "^8.0.4",
     "next": "^16.4.6",
     "react": "^19.3.1",
@@ -24,8 +29,14 @@
     "@types/node": "^22",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.65.1",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.9.3",
     "vitest": "^5.1.2"
-  }
+  },
+  "main": "dist-electron/main.js",
+  "description": "Podcast audio editor: ripple editing, markers, loudness and cleanup tools (web + desktop)."
 }

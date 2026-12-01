@@ -10,15 +10,17 @@ import { parseWav, WavParseError, type WavInfo } from "@/lib/audio/wav";
 import { desktop } from "@/lib/desktop";
 import { convertedCacheName, decodeToWav } from "@/lib/media/convert";
 import { fingerprint } from "@/lib/media/fingerprint";
-import { readerFromBlob, type MediaHandle } from "@/lib/media/reader";
+import { openReader, readerFromBlob, type MediaHandle, type MediaReader } from "@/lib/media/reader";
 import { identify } from "@/lib/media/resolve";
 import { uid } from "@/lib/project/defaults";
 import type { SourceMeta } from "@/lib/project/types";
 import { getCache, type MediaLocation } from "@/lib/storage/local";
 
-/** A file to import, with whatever lets us find it again later. */
+/** A file to import, with whatever lets us read it now and find it again later. */
 export interface AudioInput {
-  file: File;
+  name: string;
+  /** The file's bytes (drops, browser pickers). Desktop picks may only have a path. */
+  file?: File;
   /** Chrome/Edge: a persistent reference to the file on disk. */
   handle?: FileSystemFileHandle;
   /** Desktop app: the file's path. */
@@ -30,7 +32,7 @@ export interface ImportedFile {
   /** How to read the playable WAV right now. */
   handle: MediaHandle;
   info: WavInfo;
-  file: File;
+  name: string;
   /** Where the original lives on this machine; null = can't be referenced (needs a browser copy). */
   location: MediaLocation | null;
 }
@@ -58,6 +60,7 @@ export async function inputsFromDataTransfer(dt: DataTransfer): Promise<AudioInp
     if (!file) return;
     const h = handles[i];
     out.push({
+      name: file.name,
       file,
       handle: h && h.kind === "file" ? (h as FileSystemFileHandle) : undefined,
       path: desktop?.pathForFile(file),
@@ -67,7 +70,7 @@ export async function inputsFromDataTransfer(dt: DataTransfer): Promise<AudioInp
 }
 
 export function inputsFromFiles(files: File[]): AudioInput[] {
-  return files.map((file) => ({ file, path: desktop?.pathForFile(file) }));
+  return files.map((file) => ({ name: file.name, file, path: desktop?.pathForFile(file) }));
 }
 
 /** Chrome/Edge file picker that returns persistent handles; falls back to undefined (use <input type=file>). */
@@ -75,14 +78,7 @@ export async function pickAudioFiles(multiple = true): Promise<AudioInput[] | un
   const w = window as Window & { showOpenFilePicker?(o: unknown): Promise<FileSystemFileHandle[]> };
   if (desktop) {
     const paths = await desktop.dialogs.openAudioFiles({ multi: multiple });
-    const out: AudioInput[] = [];
-    for (const path of paths) {
-      const reg = await desktop.media.register(path);
-      if (!reg) continue;
-      const blob = await (await fetch(reg.url)).blob();
-      out.push({ file: new File([blob], desktop.fs.basename(path)), path });
-    }
-    return out;
+    return paths.map((path) => ({ name: desktop!.fs.basename(path), path }));
   }
   if (!w.showOpenFilePicker) return undefined;
   try {
@@ -90,7 +86,7 @@ export async function pickAudioFiles(multiple = true): Promise<AudioInput[] | un
       multiple,
       types: [{ description: "Audio", accept: { "audio/*": [".wav", ".wave", ".bwf", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus"] } }],
     });
-    return Promise.all(handles.map(async (handle) => ({ file: await handle.getFile(), handle })));
+    return Promise.all(handles.map(async (handle) => ({ name: handle.name, file: await handle.getFile(), handle })));
   } catch (e) {
     if ((e as { name?: string }).name === "AbortError") return [];
     throw e;
@@ -100,9 +96,24 @@ export async function pickAudioFiles(multiple = true): Promise<AudioInput[] | un
 /**
  * Read a file for import. `projectRate` is null when the project is empty (the file decides the rate).
  */
+/** Read access to an input: the File if we have one, else the desktop media protocol (no full load). */
+async function openInput(input: AudioInput): Promise<{ reader: MediaReader; handle: MediaHandle; blob(): Promise<Blob> }> {
+  if (input.file) {
+    const file = input.file;
+    return { reader: readerFromBlob(file), handle: { kind: "blob", blob: file }, blob: async () => file };
+  }
+  if (input.path && desktop) {
+    const reg = await desktop.media.register(input.path);
+    if (!reg) throw new Error(`Cannot read ${input.path}`);
+    const handle: MediaHandle = { kind: "url", url: reg.url, size: reg.size };
+    return { reader: openReader(handle), handle, blob: async () => (await fetch(reg.url)).blob() };
+  }
+  throw new Error(`Cannot read ${input.name}`);
+}
+
 export async function readAudioFile(input: AudioInput, projectRate: number | null): Promise<ImportedFile> {
-  const { file } = input;
-  const reader = readerFromBlob(file);
+  const opened = await openInput(input);
+  const reader = opened.reader;
   let info: WavInfo | undefined;
   try {
     info = await parseWav(reader);
@@ -110,10 +121,10 @@ export async function readAudioFile(input: AudioInput, projectRate: number | nul
     if (!(e instanceof WavParseError)) throw e;
   }
   const direct = !!info && (projectRate === null || info.sampleRate === projectRate);
-  const original = await identify(reader, file.name, info, direct);
+  const original = await identify(reader, input.name, info, direct);
   const location: MediaLocation | null = input.path ? { kind: "path", path: input.path } : input.handle ? { kind: "handle", handle: input.handle } : null;
 
-  let handle: MediaHandle = { kind: "blob", blob: file };
+  let handle: MediaHandle = opened.handle;
   let playInfo = info;
   let converted = false;
   if (!direct) {
@@ -123,7 +134,7 @@ export async function readAudioFile(input: AudioInput, projectRate: number | nul
     const name = convertedCacheName(original.fingerprint, rate);
     let blob = await cache.getFile("converted", name);
     if (!blob) {
-      await cache.putFile("converted", name, await decodeToWav(file, rate));
+      await cache.putFile("converted", name, await decodeEncoded(input, opened, rate));
       blob = (await cache.getFile("converted", name))!;
     }
     handle = { kind: "blob", blob };
@@ -141,8 +152,8 @@ export async function readAudioFile(input: AudioInput, projectRate: number | nul
   const dataFingerprint = direct ? original.fingerprint : await fingerprint(readerFromBlob((handle as { blob: Blob }).blob), { offset: pi.dataOffset, length: pi.dataBytes });
   const meta: SourceMeta = {
     id: uid("src"),
-    name: file.name.replace(/\.[^.]+$/, ""),
-    originalName: file.name,
+    name: input.name.replace(/\.[^.]+$/, ""),
+    originalName: input.name,
     sampleRate: pi.sampleRate,
     channels: pi.channels,
     frames: pi.frames,
@@ -157,7 +168,19 @@ export async function readAudioFile(input: AudioInput, projectRate: number | nul
     original,
     dataFingerprint,
   };
-  return { meta, handle, info: pi, file, location };
+  return { meta, handle, info: pi, name: input.name, location };
+}
+
+/** Decode with native ffmpeg in the desktop app (fast, any format), else with the browser's decoder. */
+async function decodeEncoded(input: AudioInput, opened: { blob(): Promise<Blob> }, rate: number): Promise<Blob> {
+  if (input.path && desktop && (await desktop.tools.ffmpeg.available().catch(() => false))) {
+    const res = await desktop.tools.ffmpeg.decodeToWav(input.path, rate);
+    if ("path" in res) {
+      const reg = await desktop.media.register(res.path);
+      if (reg) return (await fetch(reg.url)).blob();
+    }
+  }
+  return decodeToWav(await opened.blob(), rate);
 }
 
 /** Default channel → track layout. Mono/stereo files become one track; poly WAVs one track per channel. */

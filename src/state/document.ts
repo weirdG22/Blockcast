@@ -390,7 +390,7 @@ export async function saveTranscripts() {
  * "Save to folder…" / "Save as…": write the project as a new `.podproj` folder inside a folder the user picks.
  * `asCopy` gives the copy its own identity (used for "keep mine as a copy").
  */
-export async function saveToFolder(opts: { asCopy?: boolean; nameSuffix?: string; parent?: FileSystemDirectoryHandle } = {}): Promise<boolean> {
+export async function saveToFolder(opts: { asCopy?: boolean; nameSuffix?: string; parent?: FileSystemDirectoryHandle; parentPath?: string } = {}): Promise<boolean> {
   const p0 = S().project;
   if (!p0 || !rt) return false;
   const cache = await getCache();
@@ -400,7 +400,7 @@ export async function saveToFolder(opts: { asCopy?: boolean; nameSuffix?: string
   let fs: FolderFs;
   try {
     if (desktop) {
-      const parent = await desktop.dialogs.chooseParentFolder("Choose where to save the project");
+      const parent = opts.parentPath ?? (await desktop.dialogs.chooseParentFolder("Choose where to save the project"));
       if (!parent) return false;
       const path = desktop.fs.join(parent, folderNameFor(p.name));
       await desktop.fs.mkdir(path);
@@ -572,7 +572,18 @@ if (process.env.NODE_ENV === "development" && typeof window !== "undefined") {
     locate: async (names: string[]) => {
       const { locateDropped } = await import("./media");
       const files = await Promise.all(names.map(async (n) => new File([await (await fetch(`/dev-samples/${n}`)).blob()], n)));
-      await locateDropped(files.map((file) => ({ file })));
+      await locateDropped(files.map((file) => ({ name: file.name, file })));
+    },
+    importPaths: async (paths: string[]) => {
+      const { importFiles } = await import("./actions");
+      await importFiles(paths.map((p) => ({ name: desktop!.fs.basename(p), path: p })));
+    },
+    saveDesktop: (parentPath: string) => saveToFolder({ parentPath }),
+    openDesktop: (path: string) => openLocation({ kind: "desktop", path }),
+    close: () => closeDocument(),
+    exportTo: async (path: string, format: "wav" | "mp3" = "wav") => {
+      const { exportAudio } = await import("./actions");
+      await exportAudio({ format, bitsPerSample: 24, float: false, mp3Kbps: 128, mono: false, includeMarkers: true }, desktop!.fs.basename(path), path);
     },
     forgetMedia: async () => {
       const c = await getCache();

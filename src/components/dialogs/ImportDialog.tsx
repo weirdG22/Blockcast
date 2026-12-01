@@ -59,7 +59,7 @@ export function ImportDialog() {
       </p>
       {pending.files.map((f) => (
         <div key={f.meta.id} className="mb-4">
-          <div className="mb-1 font-medium">{f.file.name}</div>
+          <div className="mb-1 font-medium">{f.name}</div>
           <table className="w-full text-xs">
             <thead className="text-muted">
               <tr>
