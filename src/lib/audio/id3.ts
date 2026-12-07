@@ -1,7 +1,9 @@
 /**
- * Minimal ID3v2.3 writer: title/artist/album text frames plus CHAP/CTOC chapter frames,
- * which podcast apps (Apple Podcasts, Overcast, Pocket Casts…) display as chapters.
+ * Minimal ID3v2.3 writer: text frames (title, artist, album, episode number, year, genre, copyright), a description
+ * (COMM), cover art (APIC) and CHAP/CTOC chapter frames, which podcast apps (Apple Podcasts, Overcast, Pocket
+ * Casts…) display as chapters.
  */
+import type { AudioTags } from "./tags";
 
 function utf16Text(s: string): Uint8Array {
   // encoding byte 0x01 + BOM + UTF-16LE
@@ -43,18 +45,36 @@ function concat(parts: Uint8Array[]): Uint8Array {
 const ascii = (s: string) => Uint8Array.from([...s].map((c) => c.charCodeAt(0) & 0x7f));
 const u32 = (n: number) => Uint8Array.of((n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
 
-export interface Id3Options {
-  title?: string;
-  artist?: string;
-  album?: string;
+export interface Id3Options extends AudioTags {
   chapters?: { startMs: number; endMs: number; title: string }[];
+}
+
+/** UTF-16 string with BOM and a two-byte terminator (for COMM's description field). */
+function utf16z(s: string): Uint8Array {
+  const t = utf16Text(s).subarray(1);
+  return concat([t, Uint8Array.of(0, 0)]);
 }
 
 export function buildId3(opts: Id3Options): Uint8Array {
   const frames: Uint8Array[] = [];
-  if (opts.title) frames.push(frame("TIT2", utf16Text(opts.title)));
-  if (opts.artist) frames.push(frame("TPE1", utf16Text(opts.artist)));
-  if (opts.album) frames.push(frame("TALB", utf16Text(opts.album)));
+  const text: [string, string | undefined][] = [
+    ["TIT2", opts.title],
+    ["TPE1", opts.artist],
+    ["TALB", opts.album],
+    ["TRCK", opts.track],
+    ["TYER", opts.year],
+    ["TCON", opts.genre],
+    ["TCOP", opts.copyright],
+  ];
+  for (const [id, v] of text) if (v) frames.push(frame(id, utf16Text(v)));
+  if (opts.comment) {
+    // encoding, language, empty short description, then the text
+    frames.push(frame("COMM", concat([Uint8Array.of(0x01), ascii("eng"), utf16z(""), utf16Text(opts.comment).subarray(1)])));
+  }
+  if (opts.cover) {
+    // encoding (Latin-1), MIME type, picture type 3 = front cover, empty description, image data
+    frames.push(frame("APIC", concat([Uint8Array.of(0), ascii(opts.cover.mime), Uint8Array.of(0, 0x03, 0), opts.cover.data])));
+  }
   const chapters = (opts.chapters ?? []).slice(0, 255);
   if (chapters.length) {
     const ids = chapters.map((_, i) => `ch${i}`);

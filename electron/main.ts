@@ -189,6 +189,11 @@ const watchers = new Map<number, FSWatcher>();
 let watchSeq = 0;
 
 function registerIpc() {
+  // Edit-menu commands aimed at a focused text field (the menu owns ⌘Z/⌘X/⌘C/⌘V/⌘A on macOS).
+  const TEXT_COMMANDS = new Set(["undo", "redo", "cut", "copy", "paste", "selectAll"]);
+  ipcMain.on("menu:edit-text", (e, cmd: string) => {
+    if (TEXT_COMMANDS.has(cmd)) (e.sender as unknown as Record<string, () => void>)[cmd]();
+  });
   ipcMain.on("app:info", (e) => {
     e.returnValue = { platform: process.platform, hostname: os.hostname(), version: app.getVersion(), dev: !!DEV_URL };
   });
@@ -341,7 +346,10 @@ function registerIpc() {
  */
 function buildMenu() {
   const isMac = process.platform === "darwin";
-  const send = (action: string) => () => win?.webContents.send("menu", action);
+  // Tell the page whether a shortcut key (rather than a click) chose the item: on macOS the menu still fires after
+  // the page has typed the key into a field, so the page ignores keyboard-triggered items while typing or in a dialog.
+  const send = (action: string) => (_item: unknown, _win: unknown, ev: KeyboardEvent | { triggeredByAccelerator?: boolean }) =>
+    win?.webContents.send("menu", action, !!(ev as { triggeredByAccelerator?: boolean }).triggeredByAccelerator);
   const item = (label: string, action: string, accelerator?: string): MenuItemConstructorOptions => ({
     label,
     click: send(action),

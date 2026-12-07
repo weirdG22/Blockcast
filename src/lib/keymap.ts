@@ -131,3 +131,21 @@ export function buildLookup(map: Keymap): Map<string, ActionId> {
   for (const [id, keys] of Object.entries(map) as [ActionId, string[]][]) for (const k of keys) m.set(k, id);
   return m;
 }
+
+/** Focus is in a form control, where keys belong to the control rather than to editor shortcuts. */
+export function isTyping(el: EventTarget | null) {
+  const t = el as HTMLElement | null;
+  if (!t || !t.tagName) return false;
+  return t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable;
+}
+
+/** Focus is in a field that edits text, where undo/cut/copy/paste/select-all should act on the text. */
+export function isTextField(el: EventTarget | null) {
+  const t = el as HTMLElement | null;
+  if (!t || !t.tagName) return false;
+  if (t.tagName === "TEXTAREA" || t.isContentEditable) return true;
+  return t.tagName === "INPUT" && ["", "text", "search", "url", "email", "number", "password", "tel"].includes((t as HTMLInputElement).type);
+}
+
+/** A dialog is open: editor shortcuts are paused. */
+export const modalOpen = () => typeof document !== "undefined" && !!document.querySelector("[data-modal]");

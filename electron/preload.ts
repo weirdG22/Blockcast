@@ -110,11 +110,12 @@ contextBridge.exposeInMainWorld("desktop", {
       },
     },
   },
-  onMenu: (cb: (action: string) => void) => {
-    const h = (_e: unknown, a: string) => cb(a);
+  onMenu: (cb: (action: string, byShortcut: boolean) => void) => {
+    const h = (_e: unknown, a: string, byShortcut: boolean) => cb(a, byShortcut);
     ipcRenderer.on("menu", h);
     return () => ipcRenderer.removeListener("menu", h);
   },
+  editText: (cmd: "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll") => ipcRenderer.send("menu:edit-text", cmd),
   onOpenPath: (cb: (p: string) => void) => {
     const h = (_e: unknown, p: string) => cb(p);
     ipcRenderer.on("app:open-path", h);

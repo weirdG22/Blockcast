@@ -1,3 +1,4 @@
+import type { ProjectTags } from "@/lib/audio/tags";
 import type { SampleFormat, WavChunkInfo } from "@/lib/audio/wav";
 
 /**
@@ -151,6 +152,8 @@ export interface Project {
   master: MasterSettings;
   /** When on, cuts/ripple deletes/inserts apply to every track so multitrack stays in sync. */
   syncLock: boolean;
+  /** Tags from the last export (episode number, description, show details…), offered again next time. */
+  exportTags?: ProjectTags;
 }
 
 export interface TranscriptWord {

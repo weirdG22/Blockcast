@@ -53,16 +53,24 @@ export function runFfmpeg(args: string[], opts: { durationSec?: number; onProgre
   });
 }
 
-/** Escape a value for ffmpeg's FFMETADATA format. */
-const meta = (s: string) => s.replace(/[=;#\\\n]/g, (c) => (c === "\n" ? " " : `\\${c}`));
+/** Escape a value for ffmpeg's FFMETADATA format (a backslash also continues a value onto the next line). */
+const meta = (s: string) => s.replace(/\r\n?/g, "\n").replace(/[=;#\\\n]/g, (c) => `\\${c}`);
 
 export interface Mp3Request {
   wavPath: string;
   outPath: string;
   kbps: number;
-  title?: string;
-  artist?: string;
-  album?: string;
+  tags: {
+    title?: string;
+    artist?: string;
+    album?: string;
+    track?: string;
+    year?: string;
+    genre?: string;
+    comment?: string;
+    copyright?: string;
+    cover?: { mime: string; data: Uint8Array };
+  };
   chapters: { startMs: number; endMs: number; title: string }[];
   durationSec: number;
 }
@@ -93,17 +101,25 @@ export function registerTools(ipc: IpcMain, pathForMediaUrl: (url: string) => st
     const sender: WebContents = e.sender;
     const metaPath = `${req.outPath}.ffmeta.txt`;
     const tmpOut = `${req.outPath}.partial.mp3`;
+    const t = req.tags ?? {};
+    const coverPath = t.cover ? `${req.outPath}.cover.${t.cover.mime === "image/png" ? "png" : "jpg"}` : undefined;
     try {
       const lines = [";FFMETADATA1"];
-      if (req.title) lines.push(`title=${meta(req.title)}`);
-      if (req.artist) lines.push(`artist=${meta(req.artist)}`);
-      if (req.album) lines.push(`album=${meta(req.album)}`);
+      // ffmpeg's ID3v2.3 names: date → TYER, track → TRCK, comment → COMM, copyright → TCOP
+      const keys = { title: t.title, artist: t.artist, album: t.album, track: t.track, date: t.year, genre: t.genre, comment: t.comment, copyright: t.copyright };
+      for (const [k, v] of Object.entries(keys)) if (v) lines.push(`${k}=${meta(v)}`);
       for (const c of req.chapters) {
         lines.push("[CHAPTER]", "TIMEBASE=1/1000", `START=${Math.round(c.startMs)}`, `END=${Math.round(c.endMs)}`, `title=${meta(c.title)}`);
       }
       await fsp.writeFile(metaPath, lines.join("\n") + "\n", "utf8");
+      if (coverPath && t.cover) await fsp.writeFile(coverPath, t.cover.data);
+      // Input 2 (when present) is the cover, embedded as an ID3 APIC front-cover picture.
+      const coverIn = coverPath ? ["-i", coverPath] : [];
+      const coverOut = coverPath
+        ? ["-map", "2:v", "-c:v", "copy", "-disposition:v:0", "attached_pic", "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"]
+        : [];
       await runFfmpeg(
-        ["-i", req.wavPath, "-i", metaPath, "-map", "0:a", "-map_metadata", "1", "-map_chapters", "1", "-c:a", "libmp3lame", "-b:a", `${req.kbps}k`, "-id3v2_version", "3", "-write_id3v1", "1", tmpOut],
+        ["-i", req.wavPath, "-i", metaPath, ...coverIn, "-map", "0:a", "-map_metadata", "1", "-map_chapters", "1", ...coverOut, "-c:a", "libmp3lame", "-b:a", `${req.kbps}k`, "-id3v2_version", "3", "-write_id3v1", "1", tmpOut],
         { durationSec: req.durationSec, onProgress: (f) => !sender.isDestroyed() && sender.send("ffmpeg:progress", f) },
       );
       await fsp.rm(req.outPath, { force: true });
@@ -114,6 +130,7 @@ export function registerTools(ipc: IpcMain, pathForMediaUrl: (url: string) => st
       return { error: (err as Error).message };
     } finally {
       await fsp.rm(metaPath, { force: true }).catch(() => {});
+      if (coverPath) await fsp.rm(coverPath, { force: true }).catch(() => {});
       await fsp.rm(req.wavPath, { force: true }).catch(() => {});
     }
   });

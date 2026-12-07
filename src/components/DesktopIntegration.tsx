@@ -1,13 +1,17 @@
 "use client";
 import { useEffect, useState } from "react";
 import { desktop, type UpdateStatus } from "@/lib/desktop";
-import { ACTIONS, type ActionId } from "@/lib/keymap";
+import { ACTIONS, isTextField, isTyping, modalOpen, type ActionId } from "@/lib/keymap";
 import { newProject } from "@/lib/project/defaults";
 import { runAction } from "@/state/actions";
 import { closeDocument, newDocument, openLocation, openProjectFolder, saveToFolder } from "@/state/document";
 import { useEditor } from "@/state/store";
 
 const ACTION_IDS = new Set<string>(ACTIONS.map((a) => a.id));
+/** Edit-menu items that act on the focused text field instead of the timeline. */
+const TEXT_COMMANDS: Record<string, "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll"> = {
+  undo: "undo", redo: "redo", cut: "cut", copy: "copy", paste: "paste", selectAll: "selectAll",
+};
 
 /** Wires the desktop shell (native menu, open-with, window close, updates) to the app. Renders nothing on the web. */
 export function DesktopIntegration() {
@@ -24,7 +28,11 @@ export function DesktopIntegration() {
   );
   useEffect(() => {
     if (!desktop) return;
-    const offMenu = desktop.onMenu((action) => {
+    const offMenu = desktop.onMenu((action, byShortcut) => {
+      const focused = document.activeElement;
+      if (isTextField(focused) && TEXT_COMMANDS[action]) return desktop!.editText(TEXT_COMMANDS[action]);
+      // Keys typed into a field or a dialog belong there, not to the timeline (a menu click still works).
+      if (byShortcut && (isTyping(focused) || modalOpen())) return;
       const hasProject = !!useEditor.getState().project;
       switch (action) {
         case "doc:new":

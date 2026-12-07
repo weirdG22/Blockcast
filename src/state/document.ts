@@ -1,4 +1,5 @@
 "use client";
+import type { AudioTags } from "@/lib/audio/tags";
 /**
  * The open document: where the project lives, saving, sync safety and recent projects.
  *
@@ -581,9 +582,9 @@ if (process.env.NODE_ENV === "development" && typeof window !== "undefined") {
     saveDesktop: (parentPath: string) => saveToFolder({ parentPath }),
     openDesktop: (path: string) => openLocation({ kind: "desktop", path }),
     close: () => closeDocument(),
-    exportTo: async (path: string, format: "wav" | "mp3" = "wav") => {
+    exportTo: async (path: string, format: "wav" | "mp3" = "wav", tags?: AudioTags) => {
       const { exportAudio } = await import("./actions");
-      await exportAudio({ format, bitsPerSample: 24, float: false, mp3Kbps: 128, mono: false, includeMarkers: true }, desktop!.fs.basename(path), path);
+      await exportAudio({ format, bitsPerSample: 24, float: false, mp3Kbps: 128, mono: false, includeMarkers: true, tags }, desktop!.fs.basename(path), path);
     },
     transcribe: async (providerId: string, model: string) => {
       const { transcribeTracks } = await import("./actions");

@@ -4,7 +4,7 @@ import { importFiles, registerFilePicker, runAction } from "@/state/actions";
 import { loadSettings, useEditor } from "@/state/store";
 import { flushOnUnload, refreshRecents } from "@/state/document";
 import { AUDIO_ACCEPT, inputsFromDataTransfer, inputsFromFiles } from "@/lib/import";
-import { buildLookup, eventToCombo } from "@/lib/keymap";
+import { buildLookup, eventToCombo, isTyping, modalOpen } from "@/lib/keymap";
 import Editor from "./Editor";
 import Home from "./Home";
 import { ExportDialog } from "./dialogs/ExportDialog";
@@ -15,12 +15,6 @@ import { LocateDialog } from "./dialogs/LocateDialog";
 import { DocConflictDialog } from "./dialogs/DocConflictDialog";
 import { DesktopIntegration } from "./DesktopIntegration";
 import { Toasts } from "./Toasts";
-
-function isTyping(el: EventTarget | null) {
-  const t = el as HTMLElement | null;
-  if (!t) return false;
-  return t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable;
-}
 
 export default function App() {
   const project = useEditor((s) => s.project);
@@ -42,8 +36,7 @@ export default function App() {
   useEffect(() => {
     const lookup = buildLookup(keymap);
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e.target)) return;
-      if (document.querySelector("[data-modal]")) return;
+      if (isTyping(e.target) || modalOpen()) return;
       const combo = eventToCombo(e);
       if (!combo) return;
       const action = lookup.get(combo);

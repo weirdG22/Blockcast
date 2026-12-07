@@ -346,6 +346,36 @@ function writeStr(v: DataView, o: number, s: string) {
   for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i));
 }
 
+/**
+ * Builds the metadata chunks placed after the data chunk: LIST/INFO text tags (read by most audio software) and an
+ * `id3 ` chunk carrying the same tags plus cover art (read by Apple Music, foobar2000, Mp3tag and others).
+ */
+export function buildTagChunks(info: [string, string | undefined][], id3: Uint8Array | null): Uint8Array {
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [];
+  const chunk = (id: string, body: Uint8Array) => {
+    const out = new Uint8Array(8 + body.length + (body.length & 1));
+    for (let i = 0; i < 4; i++) out[i] = id.charCodeAt(i);
+    new DataView(out.buffer).setUint32(4, body.length, true);
+    out.set(body, 8);
+    return out;
+  };
+  const sub = info.filter(([, v]) => v).map(([id, v]) => chunk(id, concatBytes([enc.encode(v!), Uint8Array.of(0)])));
+  if (sub.length) parts.push(chunk("LIST", concatBytes([enc.encode("INFO"), ...sub])));
+  if (id3?.length) parts.push(chunk("id3 ", id3));
+  return concatBytes(parts);
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
 /** Builds the `cue ` + `LIST/adtl` chunks (placed after the data chunk). */
 export function buildMarkerChunks(markers: { position: number; label: string }[]): ArrayBuffer {
   if (!markers.length) return new ArrayBuffer(0);

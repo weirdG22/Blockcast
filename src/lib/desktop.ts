@@ -1,3 +1,4 @@
+import type { AudioTags } from "./audio/tags";
 /**
  * Bridge to the desktop (Electron) shell. `undefined` in the plain web app.
  * The preload script (electron/preload.ts) exposes exactly this API on `window.desktop`.
@@ -67,9 +68,7 @@ export interface DesktopBridge {
         wavPath: string;
         outPath: string;
         kbps: number;
-        title?: string;
-        artist?: string;
-        album?: string;
+        tags: AudioTags;
         chapters: { startMs: number; endMs: number; title: string }[];
         durationSec: number;
       }): Promise<{ ok: true } | { error: string }>;
@@ -89,7 +88,10 @@ export interface DesktopBridge {
   };
 
   /** Menu → renderer actions. */
-  onMenu(cb: (action: string) => void): () => void;
+  /** Native menu items. `byShortcut` is true when a key, not a click, chose the item. */
+  onMenu(cb: (action: string, byShortcut: boolean) => void): () => void;
+  /** Runs a text-editing command in the focused field (the macOS menu owns these keys). */
+  editText(cmd: "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll"): void;
   /** Project folder passed on launch / second instance / macOS open-file. */
   onOpenPath(cb: (path: string) => void): () => void;
   /** The window is closing: flush work, then call closeReady(). */

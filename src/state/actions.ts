@@ -648,9 +648,7 @@ export async function exportAudio(options: ExportOptions, fileName: string, dest
           wavPath: nativeMp3.wavPath,
           outPath: destPath,
           kbps: options.mp3Kbps,
-          title: options.title,
-          artist: options.artist,
-          album: options.album,
+          tags: options.tags ?? {},
           durationSec: (end - start) / sr,
           chapters: markers.map((m, i) => ({
             startMs: ((m.time - start) / sr) * 1000,

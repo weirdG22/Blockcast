@@ -6,7 +6,8 @@ import { Mp3Encoder } from "@breezystack/lamejs";
 import { buildId3 } from "./id3";
 import { Renderer } from "./render";
 import type { SourceProvider } from "./source";
-import { buildMarkerChunks, buildWavHeader, encodePcm } from "./wav";
+import type { AudioTags } from "./tags";
+import { buildMarkerChunks, buildTagChunks, buildWavHeader, encodePcm } from "./wav";
 import { projectLength } from "@/lib/project/ops";
 import type { Project } from "@/lib/project/types";
 
@@ -18,9 +19,21 @@ export interface ExportOptions {
   mono: boolean;
   range?: { start: number; end: number };
   includeMarkers: boolean;
-  title?: string;
-  artist?: string;
-  album?: string;
+  tags?: AudioTags;
+}
+
+/** LIST/INFO ids for WAV tags. */
+export function wavInfo(t: AudioTags): [string, string | undefined][] {
+  return [
+    ["INAM", t.title],
+    ["IART", t.artist],
+    ["IPRD", t.album],
+    ["ITRK", t.track],
+    ["ICRD", t.year],
+    ["IGNR", t.genre],
+    ["ICMT", t.comment],
+    ["ICOP", t.copyright],
+  ];
 }
 
 export interface ExportSink {
@@ -60,9 +73,11 @@ export async function exportMix(
   if (opts.format === "wav") {
     const bits = opts.float ? 32 : opts.bitsPerSample;
     const markerChunks = new Uint8Array(buildMarkerChunks(markers.map((m) => ({ position: m.time, label: m.label }))));
+    const tags = opts.tags ?? {};
+    const tagChunks = Object.keys(tags).length ? buildTagChunks(wavInfo(tags), buildId3(tags)) : new Uint8Array(0);
     const header = buildWavHeader(
       { sampleRate: sr, channels, bitsPerSample: bits, format: opts.float ? "float" : "pcm", frames },
-      markerChunks.length,
+      markerChunks.length + tagChunks.length,
     );
     await sink.write(new Uint8Array(header));
     let written = 0;
@@ -77,14 +92,13 @@ export async function exportMix(
     }
     if (written & 1) await sink.write(new Uint8Array(1));
     if (markerChunks.length) await sink.write(markerChunks);
+    if (tagChunks.length) await sink.write(tagChunks);
     return sink.finish("audio/wav", "export.wav");
   }
 
   // MP3
   const id3 = buildId3({
-    title: opts.title,
-    artist: opts.artist,
-    album: opts.album,
+    ...opts.tags,
     chapters: markers.map((m, i) => ({
       startMs: (m.time / sr) * 1000,
       endMs: ((i + 1 < markers.length ? markers[i + 1].time : frames) / sr) * 1000,
