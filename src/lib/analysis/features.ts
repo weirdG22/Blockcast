@@ -21,6 +21,10 @@ export interface TrackFeatures {
   hfRatio: Float32Array;
   /** Energy fraction below ~100 Hz. */
   lfRatio: Float32Array;
+  /** Energy fraction above ~5 kHz: where S and other hissing consonants sit. */
+  vhfRatio: Float32Array;
+  /** Energy fraction in ~500 Hz – 2.5 kHz: where breath noise (and vowels) sit. */
+  midRatio: Float32Array;
 }
 
 export interface TimelineFeatures {
@@ -51,10 +55,15 @@ export async function extractFeatures(
     zcr: new Float32Array(count),
     hfRatio: new Float32Array(count),
     lfRatio: new Float32Array(count),
+    vhfRatio: new Float32Array(count),
+    midRatio: new Float32Array(count),
   }));
   const mixRmsDb = new Float32Array(count);
   const hpf = tracks.map(() => new Biquad(biquadCoefs("highpass", sr, 3000, 0.707), 1));
   const lpf = tracks.map(() => new Biquad(biquadCoefs("lowpass", sr, 100, 0.707), 1));
+  // Two cascaded high-passes for a steeper edge at 5 kHz; a band-pass for 500 Hz – 2.5 kHz.
+  const vhpf = tracks.map(() => [new Biquad(biquadCoefs("highpass", sr, 5000, 0.707), 1), new Biquad(biquadCoefs("highpass", sr, 5000, 0.707), 1)]);
+  const mbpf = tracks.map(() => [new Biquad(biquadCoefs("highpass", sr, 500, 0.707), 1), new Biquad(biquadCoefs("lowpass", sr, 2500, 0.707), 1)]);
   const chunkHops = 500;
   const chunk = hop * chunkHops;
 
@@ -70,20 +79,26 @@ export async function extractFeatures(
       for (let i = 0; i < n; i++) mix[i] += mono[i];
       const hi = new Float32Array(mono);
       const lo = new Float32Array(mono);
+      const vh = new Float32Array(mono);
+      const md = new Float32Array(mono);
       hpf[ti].process([hi]);
       lpf[ti].process([lo]);
+      for (const b of vhpf[ti]) b.process([vh]);
+      for (const b of mbpf[ti]) b.process([md]);
       const f = feats[ti];
       const nh = Math.ceil(n / hop);
       for (let h = 0; h < nh && h0 + h < count; h++) {
         const a = h * hop;
         const e = Math.min(n, a + hop);
-        let s = 0, sh = 0, sl = 0, pk = 0, z = 0;
+        let s = 0, sh = 0, sl = 0, sv = 0, sm = 0, pk = 0, z = 0;
         let prev = mono[a];
         for (let i = a; i < e; i++) {
           const v = mono[i];
           s += v * v;
           sh += hi[i] * hi[i];
           sl += lo[i] * lo[i];
+          sv += vh[i] * vh[i];
+          sm += md[i] * md[i];
           const av = Math.abs(v);
           if (av > pk) pk = av;
           if ((v >= 0) !== (prev >= 0)) z++;
@@ -95,6 +110,8 @@ export async function extractFeatures(
         f.zcr[h0 + h] = z / len;
         f.hfRatio[h0 + h] = s > 1e-12 ? sh / s : 0;
         f.lfRatio[h0 + h] = s > 1e-12 ? sl / s : 0;
+        f.vhfRatio[h0 + h] = s > 1e-12 ? sv / s : 0;
+        f.midRatio[h0 + h] = s > 1e-12 ? sm / s : 0;
       }
     }
     const nh = Math.ceil(n / hop);

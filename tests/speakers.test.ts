@@ -27,7 +27,7 @@ function scenario(): TimelineFeatures {
     b[i] = powSum(floor, guest, host - 18);
   }
   const track = (id: string, rms: Float32Array): TrackFeatures => ({
-    trackId: id, rmsDb: rms, peakDb: rms, zcr: new Float32Array(count), hfRatio: new Float32Array(count), lfRatio: new Float32Array(count),
+    trackId: id, rmsDb: rms, peakDb: rms, zcr: new Float32Array(count), hfRatio: new Float32Array(count), lfRatio: new Float32Array(count), vhfRatio: new Float32Array(count), midRatio: new Float32Array(count),
   });
   return { hop: HOP, count, sampleRate: SR, tracks: [track("A", a), track("B", b)], mixRmsDb: a };
 }
@@ -106,7 +106,7 @@ function gatedScenario(): TimelineFeatures {
       if (input > -45) openUntil = i + sec(0.4);
       out[i] = i <= openUntil ? input : input - 24;
     }
-    return { trackId: id, rmsDb: out, peakDb: out, zcr: new Float32Array(count), hfRatio: new Float32Array(count), lfRatio: new Float32Array(count) } as TrackFeatures;
+    return { trackId: id, rmsDb: out, peakDb: out, zcr: new Float32Array(count), hfRatio: new Float32Array(count), lfRatio: new Float32Array(count), vhfRatio: new Float32Array(count), midRatio: new Float32Array(count) } as TrackFeatures;
   });
   return { hop: HOP, count, sampleRate: SR, tracks, mixRmsDb: tracks[0].rmsDb };
 }

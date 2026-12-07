@@ -131,7 +131,13 @@ export interface BreathParams {
 
 export const DEFAULT_BREATH: BreathParams = { sensitivity: 0.5, action: "duck", duckDb: -15 };
 
-function detectBreathsOnTrack(t: TrackFeatures, f: TimelineFeatures, p: BreathParams): Detection[] {
+/**
+ * A hiss counts as an S (or a T's release), not a breath, once its energy above 5 kHz reaches this share of its
+ * 0.5–2.5 kHz energy. Measured on a real episode: breaths sat at 0.4 or below, S and T sounds at 0.9 and up.
+ */
+const SIBILANT_RATIO = 0.8;
+
+function detectBreathsOnTrack(t: TrackFeatures, f: TimelineFeatures, p: BreathParams, others: { t: TrackFeatures; speechDb: number }[]): Detection[] {
   const { noiseFloorDb, speechDb } = levelStats(t.rmsDb);
   const hopS = f.hop / f.sampleRate;
   const s = p.sensitivity;
@@ -153,8 +159,23 @@ function detectBreathsOnTrack(t: TrackFeatures, f: TimelineFeatures, p: BreathPa
     }
     if (!quietSide) continue;
     let maxDb = -120;
-    for (let i = a; i < b; i++) maxDb = Math.max(maxDb, t.rmsDb[i]);
+    let vhf = 0;
+    let mid = 0;
+    for (let i = a; i < b; i++) {
+      maxDb = Math.max(maxDb, t.rmsDb[i]);
+      vhf += t.vhfRatio[i];
+      mid += t.midRatio[i];
+    }
     if (maxDb > speechDb - 6) continue;
+    // A hiss concentrated above 5 kHz is an S (or the tail of a T), not a breath: breath noise sits lower.
+    if (vhf > mid * SIBILANT_RATIO) continue;
+    // Another mic is talking much louder at the same moment: this is their speech leaking into this mic.
+    const bleed = others.some(({ t: u, speechDb: uSpeech }) => {
+      let um = -120;
+      for (let i = a; i < b; i++) um = Math.max(um, u.rmsDb[i]);
+      return um > maxDb + 6 && um > uSpeech - 15;
+    });
+    if (bleed) continue;
     const start = a * f.hop;
     const end = b * f.hop;
     out.push({
@@ -172,7 +193,10 @@ function detectBreathsOnTrack(t: TrackFeatures, f: TimelineFeatures, p: BreathPa
 }
 
 export function detectBreaths(f: TimelineFeatures, p: BreathParams): Detection[] {
-  return f.tracks.flatMap((t) => detectBreathsOnTrack(t, f, p)).sort((a, b) => a.start - b.start);
+  const tracks = f.tracks.map((t) => ({ t, speechDb: levelStats(t.rmsDb).speechDb }));
+  return f.tracks
+    .flatMap((t) => detectBreathsOnTrack(t, f, p, tracks.filter((o) => o.t !== t)))
+    .sort((a, b) => a.start - b.start);
 }
 
 /* --------------------------------------- bumps & clicks --------------------------------------- */

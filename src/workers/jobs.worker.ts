@@ -138,6 +138,8 @@ self.onmessage = async (e: MessageEvent<JobRequest>) => {
             t.zcr.buffer as ArrayBuffer,
             t.hfRatio.buffer as ArrayBuffer,
             t.lfRatio.buffer as ArrayBuffer,
+            t.vhfRatio.buffer as ArrayBuffer,
+            t.midRatio.buffer as ArrayBuffer,
           );
         }
         self.postMessage({ type: "done", id, result: f }, transfer);
