@@ -146,6 +146,10 @@ self.onmessage = async (e: MessageEvent<TranscribeRequest | { type: "cancel"; id
           words.push({ text, start: s, end: Math.max(s + 1, en) });
         }
       }
+      // Done once the whole file has been read and consumed. Resampling can drop a source frame or two at
+      // the end (lengths that aren't a multiple of the rate ratio), so `pos` may never reach `total`
+      // exactly: without this check the loop spins on empty windows forever.
+      if (cut <= 0 || (atEnd && cut >= buf.length)) break;
       pos += Math.round((cut / TARGET_SR) * sr);
       buf = buf.slice(cut);
       self.postMessage({ type: "progress", id, fraction: Math.min(1, pos / total), label: "Transcribing" });

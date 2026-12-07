@@ -2,6 +2,7 @@
 //
 //   node tests/desktop/smoke.mjs          production build (app://), needs `npm run desktop:build` first
 //   node tests/desktop/smoke.mjs --dev    against `next dev` on :3000 with dev hooks: full project flow
+//   add --in-app                          also transcribe with in-app (browser) Whisper (downloads ~120 MB each run)
 import { _electron as electron } from "playwright-core";
 import { createRequire } from "node:module";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -13,6 +14,7 @@ const require = createRequire(import.meta.url);
 // No trailing separator: on Windows a trailing backslash escapes the closing quote of the argument.
 const root = fileURLToPath(new URL("../..", import.meta.url)).replace(/[\\/]+$/, "");
 const dev = process.argv.includes("--dev");
+const inApp = process.argv.includes("--in-app");
 const sample = (n) => join(root, "public", "dev-samples", n);
 
 let failures = 0;
@@ -157,6 +159,21 @@ try {
     const dropText = (dropTexts[0] ?? "").toLowerCase();
     const usedFallback = await page.evaluate(() => document.body.innerText.includes("isn't a file on disk"));
     check("dropped file transcribes with native whisper (read from disk)", dropText.includes("welcome back") && !usedFallback, dropText ? `"${dropText.slice(0, 60)}…"` : (await page.evaluate(() => document.body.innerText.split(/\n/).filter((l) => /fail|error|whisper|transcri|skipped/i.test(l)).join(" | ")) + ` · ${JSON.stringify(dropTexts)}`));
+
+    // In-app Whisper on a file whose length isn't a multiple of 3 samples (48 → 16 kHz drops the
+    // remainder): this used to loop forever after the last window and crash the app.
+    if (inApp) {
+      const odd = join(tmp, "odd-length.wav");
+      await new Promise((res, rej) => require("node:child_process").execFile(ffmpeg, ["-y", "-i", sample("demo-speech.wav"), "-af", "apad=pad_len=1", "-c:a", "pcm_s16le", odd], (e) => (e ? rej(e) : res())));
+      await page.evaluate(() => window.__dev.close());
+      await page.waitForFunction(() => !window.__dev.state().doc);
+      await page.evaluate((p) => window.__dev.importPaths([p]), odd);
+      await page.waitForFunction(() => document.body.innerText.includes("odd-length") && document.body.innerText.includes("1 track"), null, { timeout: 30000 });
+      const t2 = Date.now();
+      const inAppTexts = await page.evaluate(() => window.__dev.transcribe("local-whisper", "onnx-community/whisper-tiny_timestamped"));
+      const inAppText = (inAppTexts[0] ?? "").toLowerCase();
+      check("in-app whisper finishes an odd-length file", inAppText.includes("welcome back") && inAppText.includes("next time"), `${Date.now() - t2} ms: "…${inAppText.slice(-40)}"`);
+    }
   }
 } catch (e) {
   console.error(e);
