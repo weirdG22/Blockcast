@@ -53,7 +53,7 @@ export default function Home() {
         </div>
 
         <div
-          className="mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-line bg-panel py-12 hover:border-accent"
+          className="mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-line bg-panel px-6 py-12 text-center hover:border-accent"
           onClick={() => void openFilePicker()}
         >
           <div className="text-lg">Drop audio files here to start a new project</div>
