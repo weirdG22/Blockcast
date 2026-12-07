@@ -56,8 +56,19 @@ export function TranscriptPanel() {
   const multitrack = project.tracks.filter((t) => t.clips.length).length > 1;
   const hasOlder = Object.values(transcripts).some((t) => !t.separated);
   const paras = useMemo(() => paragraphs(words, sr), [words, sr]);
-  // Words are listed turn by turn, so for finding the word under the playhead keep them in time order too.
-  const byStart = useMemo(() => words.map((_, i) => i).sort((a, b) => words[a].start - words[b].start), [words]);
+  // For the playhead highlight: each speaker's words in time order (the list itself is turn by turn). Bleed copies
+  // are left out so a word lights up once, under the person who said it.
+  const byTrack = useMemo(() => {
+    const m = new Map<string, number[]>();
+    words.forEach((w, i) => {
+      if (w.bleed) return;
+      const list = m.get(w.trackId) ?? [];
+      list.push(i);
+      m.set(w.trackId, list);
+    });
+    for (const list of m.values()) list.sort((a, b) => words[a].start - words[b].start);
+    return [...m.values()];
+  }, [words]);
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [] as number[];
@@ -76,36 +87,54 @@ export function TranscriptPanel() {
   const transcribing = jobs.some((j) => /transcrib|speech model|downloading model/i.test(j.label));
   const untranscribed = project.tracks.filter((t) => t.clips.some((c) => !transcripts[`${c.sourceId}:${c.channels.join(",")}`]));
 
-  // Highlight the word under the playhead without re-rendering React.
+  // Highlight what each speaker is saying under the playhead (several words when people talk over each other),
+  // tinted in the speaker's color, without re-rendering React.
   useEffect(() => {
     let raf = 0;
-    let lastEl: HTMLElement | null = null;
+    let lit = new Map<number, HTMLElement>();
+    const hold = sr * 0.3; // keep a word lit briefly after it ends, unless the same speaker's next word starts
     const tick = () => {
       const pos = getEngine().player.position();
-      let el: HTMLElement | null = null;
-      if (pos !== null && words.length) {
-        let lo = 0, hi = byStart.length - 1, found = -1;
-        while (lo <= hi) {
-          const mid = (lo + hi) >> 1;
-          if (words[byStart[mid]].start <= pos) { found = byStart[mid]; lo = mid + 1; } else hi = mid - 1;
+      const now = new Map<number, HTMLElement>();
+      if (pos !== null && listRef.current) {
+        for (const list of byTrack) {
+          let lo = 0, hi = list.length - 1, k = -1;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (words[list[mid]].start <= pos) { k = mid; lo = mid + 1; } else hi = mid - 1;
+          }
+          if (k < 0) continue;
+          const i = list[k];
+          const next = k + 1 < list.length ? words[list[k + 1]].start : Infinity;
+          if (pos > Math.min(words[i].end + hold, next)) continue;
+          const el = lit.get(i) ?? listRef.current.querySelector<HTMLElement>(`[data-i="${i}"]`);
+          if (el) now.set(i, el);
         }
-        if (found >= 0 && pos <= words[found].end + sr * 0.3) el = listRef.current?.querySelector(`[data-i="${found}"]`) ?? null;
       }
-      if (el !== lastEl) {
-        lastEl?.classList.remove("bg-white/25");
-        el?.classList.add("bg-white/25");
-        if (el && listRef.current) {
+      let changed = false;
+      for (const [i, el] of lit) if (!now.has(i)) { el.style.backgroundColor = ""; changed = true; }
+      for (const [i, el] of now) if (!lit.has(i)) { el.style.backgroundColor = /^#[0-9a-f]{6}$/i.test(words[i].color) ? `${words[i].color}59` : "rgb(255 255 255 / 0.25)"; changed = true; }
+      lit = now;
+      // Follow along only when none of the lit words is in view, so overlapping speakers don't make the list jump.
+      if (changed && now.size && listRef.current) {
+        const pr = listRef.current.getBoundingClientRect();
+        const inView = [...now.values()].some((el) => {
           const r = el.getBoundingClientRect();
-          const pr = listRef.current.getBoundingClientRect();
-          if (r.top < pr.top || r.bottom > pr.bottom) el.scrollIntoView({ block: "center" });
+          return r.bottom > pr.top && r.top < pr.bottom;
+        });
+        if (!inView) {
+          const newest = [...now.keys()].reduce((a, b) => (words[b].start > words[a].start ? b : a));
+          now.get(newest)!.scrollIntoView({ block: "center" });
         }
-        lastEl = el;
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [words, byStart, sr]);
+    return () => {
+      cancelAnimationFrame(raf);
+      for (const el of lit.values()) el.style.backgroundColor = "";
+    };
+  }, [words, byTrack, sr]);
 
   /** The audio covered by words a..b of the list (turn order, so not always in time order). */
   const spanOf = (a: number, b: number) => {

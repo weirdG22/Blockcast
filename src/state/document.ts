@@ -563,6 +563,8 @@ export async function resolveDialog(choice: "theirs" | "mine" | "copy" | "readon
 if (process.env.NODE_ENV === "development" && typeof window !== "undefined") {
   const opfsFolder = async (name: string) => (await (await navigator.storage.getDirectory()).getDirectoryHandle("dev-folders", { create: true })).getDirectoryHandle(name, { create: true });
   (window as unknown as { __dev: unknown }).__dev = {
+    /** The editor store, for tests that need to set up state directly (e.g. transcripts). */
+    editor: useEditor,
     saveToOpfs: async (parentName = "OneDrive") => saveToFolder({ parent: await opfsFolder(parentName) }),
     openOpfs: async (parentName: string, folderName: string) => {
       const handle = await (await opfsFolder(parentName)).getDirectoryHandle(folderName);
