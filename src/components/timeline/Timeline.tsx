@@ -49,12 +49,12 @@ function Ruler({ onPointerDown }: { onPointerDown: (e: React.PointerEvent) => vo
     const g = c.getContext("2d")!;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, view.width, RULER_H);
-    g.fillStyle = "#161a21";
+    g.fillStyle = "#0e1528";
     g.fillRect(0, 0, view.width, RULER_H);
     // project end shading
     const endX = (len - view.scroll) / view.spp;
     if (endX < view.width) {
-      g.fillStyle = "#0d0f13";
+      g.fillStyle = "#070a14";
       g.fillRect(Math.max(0, endX), 0, view.width - endX, RULER_H);
     }
     const step = tickInterval(view.spp, sr);
@@ -63,13 +63,13 @@ function Ruler({ onPointerDown }: { onPointerDown: (e: React.PointerEvent) => vo
     for (let s = startS; ; s += step) {
       const x = (s * sr - view.scroll) / view.spp;
       if (x > view.width) break;
-      g.fillStyle = "#3a4352";
+      g.fillStyle = "#354166";
       g.fillRect(Math.round(x), 12, 1, RULER_H - 12);
       for (let k = 1; k < 5; k++) {
         const xx = x + ((step * sr) / view.spp / 5) * k;
         g.fillRect(Math.round(xx), RULER_H - 5, 1, 5);
       }
-      g.fillStyle = "#8a93a3";
+      g.fillStyle = "#8c97b0";
       g.fillText(fmtRuler(s, step), x + 3, 10);
     }
   }, [view, sr, len]);
@@ -88,7 +88,7 @@ function MarkerLane() {
   return (
     <div
       ref={laneRef}
-      className="relative overflow-hidden border-b border-line bg-[#13161c]"
+      className="relative overflow-hidden border-b border-line bg-[#0c1222]"
       style={{ height: MARKER_H, width: view.width }}
       onDoubleClick={(e) => {
         if (e.target !== laneRef.current) return;
@@ -220,9 +220,9 @@ function ViewMenu({ markerCount }: { markerCount: number }) {
               Highlight gain edits (ducks, mutes, fades)
             </label>
             <div className="space-y-1.5 border-t border-line pt-2 text-muted">
-              <div className="flex items-center gap-2"><span className="h-3 w-0.5 bg-[#e6e9ef]" />Tick on the top bar: a cut (audio removed)</div>
+              <div className="flex items-center gap-2"><span className="h-3 w-0.5 bg-[#e7eaf4]" />Tick on the top bar: a cut (audio removed)</div>
               <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm bg-accent/45" />Dimmer waveform: turned down (breath, bump)</div>
-              <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm bg-[#8a93a3]/40" />Grey waveform: muted</div>
+              <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm bg-[#8c97b0]/40" />Grey waveform: muted</div>
               <div className="flex items-center gap-2"><span className="h-0.5 w-3 bg-[#facc15]" />Yellow line: the volume change (when zoomed in)</div>
               <div className="flex items-center gap-2"><span className="h-3 w-0.5 bg-accent" />Full-height line: start/end of audio</div>
               <div className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm bg-warn" />Orange marker: from the WAV file; blue: yours</div>

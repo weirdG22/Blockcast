@@ -7,7 +7,8 @@ import { getCache } from "@/lib/storage/local";
 import { fmtClock, importFiles, openFilePicker } from "@/state/actions";
 import { forgetRecent, newDocument, openProjectFolder, openRecent, type RecentEntry } from "@/state/document";
 import { useEditor } from "@/state/store";
-import { Button } from "./ui";
+import { LogoMark, Wordmark } from "./Logo";
+import { Button, cx } from "./ui";
 
 const DEV = process.env.NODE_ENV === "development";
 
@@ -20,6 +21,32 @@ async function loadDemo(names: string[]) {
     }),
   );
   await importFiles(inputsFromFiles(files));
+}
+
+/** Decorative grid cells: [column from centre, row, size in cells, color, peak opacity, twinkle delay]. Kept clear of the content column. */
+const CELLS: [number, number, number, string, number, number][] = [
+  [-12, 1, 1, "#fb7185", 0.5, 0],
+  [-11, 2, 2, "#a78bfa", 0.4, 1.2],
+  [-14, 4, 1, "#fcd34d", 0.45, 2.4],
+  [-10, 5, 1, "#7dd3fc", 0.45, 3.1],
+  [-15, 0, 1, "#fdba74", 0.4, 4.2],
+  [-13, 7, 1, "#f0abfc", 0.35, 5.0],
+  [10, 0, 1, "#fcd34d", 0.5, 0.6],
+  [11, 2, 1, "#fda4af", 0.45, 1.8],
+  [10, 4, 2, "#7dd3fc", 0.35, 2.9],
+  [13, 1, 1, "#a78bfa", 0.45, 3.6],
+  [14, 5, 1, "#f0abfc", 0.4, 4.6],
+  [14, 6, 1, "#f0abfc", 0.4, 4.6],
+  [15, 6, 1, "#f0abfc", 0.4, 4.6],
+  [12, 7, 1, "#fdba74", 0.35, 5.4],
+];
+
+/** Small block colors for the recent-projects list, picked by project id so each keeps its color. */
+const ROW_COLORS = ["#fb7185", "#fdba74", "#fcd34d", "#7dd3fc", "#a78bfa", "#f0abfc"];
+function rowColor(id: string) {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
+  return ROW_COLORS[Math.abs(h) % ROW_COLORS.length];
 }
 
 function whereLabel(r: RecentEntry) {
@@ -38,25 +65,52 @@ export default function Home() {
   }, [recents]);
 
   return (
-    <div className="flex h-full flex-col items-center overflow-auto px-6 py-12">
-      <div className="w-full max-w-3xl">
-        <h1 className="text-2xl font-semibold">Podcast Editor</h1>
-        <p className="mt-1 text-muted">
+    <div className="relative h-full overflow-auto font-body">
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-[560px] overflow-hidden">
+        <div className="brand-grid absolute inset-0" />
+        {CELLS.map(([x, y, size, color, peak, delay], i) => (
+          <div
+            key={i}
+            className="brand-cell"
+            style={{ "--x": x, "--y": y, "--s": size, "--peak": peak, "--delay": `${delay}s`, background: color } as React.CSSProperties}
+          />
+        ))}
+      </div>
+
+      <div className="relative mx-auto w-full max-w-3xl px-6 pt-14 pb-12">
+        <div className="brand-rise flex items-center gap-4">
+          <LogoMark size={56} />
+          <h1 className="font-display text-[34px] leading-none font-extrabold">
+            <Wordmark />
+          </h1>
+        </div>
+        <p className="brand-rise mt-5 font-display text-xl font-bold [animation-delay:80ms]">
+          Cut the ums.{" "}
+          <span className="bg-linear-to-r from-rose-400 via-red-400 to-orange-400 bg-clip-text text-transparent">Keep the conversation.</span>
+        </p>
+        <p className="brand-rise mt-2 max-w-2xl leading-relaxed text-muted [animation-delay:120ms]">
           Drop in WAV files from your RØDECaster (stereo mix or multitrack). Projects are small folders you can keep in OneDrive or iCloud.
           Your recordings stay where they are.
         </p>
 
-        <div className="mt-6 flex flex-wrap gap-2">
-          {canUseFolders && <Button variant="primary" onClick={() => void openProjectFolder()}>Open project…</Button>}
-          <Button onClick={() => void openFilePicker()}>Import audio…</Button>
-          <Button onClick={() => void newDocument(newProject("Untitled episode"))}>New empty project</Button>
+        <div className="brand-rise mt-6 flex flex-wrap gap-2 [animation-delay:160ms]">
+          {canUseFolders && <Button variant="primary" className="h-9 rounded-lg px-4" onClick={() => void openProjectFolder()}>Open project…</Button>}
+          <Button variant={canUseFolders ? "default" : "primary"} className="h-9 rounded-lg px-4" onClick={() => void openFilePicker()}>Import audio…</Button>
+          <Button className="h-9 rounded-lg px-4" onClick={() => void newDocument(newProject("Untitled episode"))}>New empty project</Button>
         </div>
 
         <div
-          className="mt-4 flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-line bg-panel px-6 py-12 text-center hover:border-accent"
+          className="brand-rise group mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-line bg-panel/70 px-6 py-12 text-center backdrop-blur-md transition-colors [animation-delay:200ms] hover:border-rose-400/60"
           onClick={() => void openFilePicker()}
         >
-          <div className="text-lg">Drop audio files here to start a new project</div>
+          <div aria-hidden className="mb-4 grid grid-cols-3 gap-1 transition-transform group-hover:translate-y-0.5">
+            <span className="size-3 rounded-[3px] bg-rose-400/80" />
+            <span className="size-3 rounded-[3px] bg-orange-300/80" />
+            <span className="size-3 rounded-[3px] bg-amber-300/80" />
+            <span />
+            <span className="size-3 rounded-[3px] bg-orange-300/80" />
+          </div>
+          <div className="font-display text-lg font-bold">Drop audio files here to start a new project</div>
           <div className="mt-2 text-muted">
             WAV / BWF / RF64 (markers are imported), plus MP3, M4A, FLAC, OGG. Several files at once = multitrack.
           </div>
@@ -72,22 +126,23 @@ export default function Home() {
         )}
 
         {!canUseFolders && (
-          <div className="mt-4 rounded-lg border border-line bg-panel2 px-4 py-3 text-muted">
+          <div className="mt-4 rounded-xl border border-line bg-panel2/80 px-4 py-3 text-muted backdrop-blur-md">
             This browser can&apos;t save project folders, so projects are kept inside the browser. Use Chrome or Edge, or the desktop app, to save
             projects as folders you can sync between computers.
           </div>
         )}
         {!persistent && (
-          <div className="mt-4 rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-warn">
+          <div className="mt-4 rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-warn">
             This browser doesn&apos;t support persistent file storage. Imported audio must be located again after a reload.
           </div>
         )}
 
-        <h2 className="mt-10 mb-3 text-sm font-semibold uppercase tracking-wider text-muted">Recent projects</h2>
+        <h2 className="mt-10 mb-3 font-display text-base font-bold">Recent projects</h2>
         {recents.length === 0 && <div className="text-muted">No projects yet.</div>}
-        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-panel">
+        <ul className={cx("divide-y divide-line overflow-hidden rounded-2xl bg-panel/70 backdrop-blur-md", recents.length > 0 && "border border-line")}>
           {recents.map((r) => (
             <li key={r.id} className="flex items-center gap-4 px-4 py-3 hover:bg-panel2">
+              <span aria-hidden className="size-2.5 shrink-0 rounded-[3px]" style={{ background: rowColor(r.id) }} />
               <button className="min-w-0 flex-1 text-left" onClick={() => void openRecent(r)}>
                 <div className="font-medium">{r.name}</div>
                 <div className="truncate text-xs text-muted">

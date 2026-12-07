@@ -17,7 +17,7 @@ export function TrackHeader({ track, index }: { track: Track; index: number }) {
 
   return (
     <div
-      className={cx("relative flex shrink-0 flex-col gap-1 border-r border-line px-2 py-1.5 no-select", selected ? "bg-[#1b2230]" : "bg-panel")}
+      className={cx("relative flex shrink-0 flex-col gap-1 border-r border-line px-2 py-1.5 no-select", selected ? "bg-[#18223a]" : "bg-panel")}
       style={{ width: HEADER_W, height: track.height }}
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).closest("input,button")) return;

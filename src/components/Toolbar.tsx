@@ -55,7 +55,7 @@ function Meters() {
           }
           const y = ch * (h / 2) + 1;
           const bh = h / 2 - 2;
-          g.fillStyle = "#222833";
+          g.fillStyle = "#1c2438";
           g.fillRect(0, y, w, bh);
           const grad = g.createLinearGradient(0, 0, w, 0);
           grad.addColorStop(0, "#34d399");
@@ -64,11 +64,11 @@ function Meters() {
           grad.addColorStop(1, "#f87171");
           g.fillStyle = grad;
           g.fillRect(0, y, disp[ch] * w, bh);
-          g.fillStyle = hold[ch] > 0.98 ? "#f87171" : "#e6e9ef";
+          g.fillStyle = hold[ch] > 0.98 ? "#f87171" : "#e7eaf4";
           g.fillRect(hold[ch] * w - 1, y, 2, bh);
         }
         // -18, -12, -6 ticks
-        g.fillStyle = "#0f1115";
+        g.fillStyle = "#080c19";
         for (const d of [-18, -12, -6]) g.fillRect(((d + 60) / 60) * w, 0, 1, h);
       }
       raf = requestAnimationFrame(draw);
@@ -130,7 +130,7 @@ function DocStatus() {
   return (
     <div className="flex items-center gap-1.5">
       <button
-        className="flex h-7 items-center gap-1.5 rounded-md border border-line bg-panel2 px-2 text-[11px] leading-none hover:border-[#3a4352]"
+        className="flex h-7 items-center gap-1.5 rounded-md border border-line bg-panel2 px-2 text-[11px] leading-none hover:border-[#354166]"
         title={doc.kind === "browser" ? (canUseFolders ? "Stored inside this browser. Click to save as a project folder you can sync." : "Stored inside this browser") : `Project folder: ${doc.label}${doc.savedBy ? ` · last saved on ${doc.savedBy}` : ""}
 Ctrl+S saves now.`}
         onClick={() => void saveNow()}

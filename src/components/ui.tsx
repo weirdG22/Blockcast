@@ -18,8 +18,8 @@ export function Button({ variant = "default", active, size = "md", className, ..
       className={cx(
         "inline-flex items-center justify-center gap-1.5 rounded-md border transition-colors disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap",
         size === "sm" ? "h-6 px-2 text-xs" : "h-8 px-3",
-        variant === "primary" && "bg-accent border-accent text-white hover:brightness-110",
-        variant === "default" && "bg-panel2 border-line hover:border-[#3a4352] hover:bg-[#232936]",
+        variant === "primary" && "border-transparent bg-linear-to-br from-rose-500 to-orange-500 font-semibold text-white shadow-sm shadow-rose-600/25 hover:brightness-110",
+        variant === "default" && "bg-panel2 border-line hover:border-[#354166] hover:bg-[#1b2540]",
         variant === "ghost" && "border-transparent hover:bg-panel2",
         variant === "danger" && "bg-danger/15 border-danger/40 text-danger hover:bg-danger/25",
         variant === "toggle" && (active ? "bg-accent/20 border-accent text-accent" : "bg-panel2 border-line text-muted hover:text-text"),

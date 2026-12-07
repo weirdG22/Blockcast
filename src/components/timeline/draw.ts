@@ -89,7 +89,7 @@ export function clipRuns(clips: readonly Clip[]): ClipRun[] {
 export function drawTrack(ctx: CanvasRenderingContext2D, p: DrawParams) {
   const { track, spp, scroll, width: w, height: h, display } = p;
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = p.selected ? "#141a24" : "#11151b";
+  ctx.fillStyle = p.selected ? "#111a2e" : "#0c1324";
   ctx.fillRect(0, 0, w, h);
 
   const waveTop = CLIP_HEADER_H;
@@ -121,7 +121,7 @@ export function drawTrack(ctx: CanvasRenderingContext2D, p: DrawParams) {
       ctx.beginPath();
       ctx.rect(Math.max(0, x0), 0, Math.min(w, x1) - Math.max(0, x0), CLIP_HEADER_H);
       ctx.clip();
-      ctx.fillStyle = "#e6e9ef";
+      ctx.fillStyle = "#e7eaf4";
       ctx.font = "10px ui-sans-serif, system-ui";
       ctx.fillText(track.name, Math.max(0, x0) + 4, 10);
       ctx.restore();

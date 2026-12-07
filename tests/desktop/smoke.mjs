@@ -34,7 +34,7 @@ const page = await app.firstWindow();
 page.on("pageerror", (e) => console.log("  [pageerror]", e.message));
 
 try {
-  await page.waitForSelector("text=Podcast Editor", { timeout: 30000 });
+  await page.waitForSelector("text=Recent projects", { timeout: 30000 });
   check("window loads the app", true, page.url());
 
   const info = await page.evaluate(() => ({ has: !!window.desktop, platform: window.desktop?.platform, isolated: crossOriginIsolated }));

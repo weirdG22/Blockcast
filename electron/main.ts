@@ -426,7 +426,7 @@ function createWindow() {
     height: 900,
     minWidth: 900,
     minHeight: 560,
-    backgroundColor: "#0f1115",
+    backgroundColor: "#080c19",
     show: false,
     title: "Podcast Editor",
     webPreferences: {
