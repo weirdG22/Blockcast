@@ -67,6 +67,21 @@ jobs:
         run: npx electron-builder --config electron-builder.config.cjs --publish ${{ startsWith(github.ref, 'refs/tags/') && 'always' || 'never' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify macOS signature and notarization
+        if: ${{ startsWith(matrix.os, 'macos') }}
+        # The result is posted as an annotation (readable without admin rights, unlike job logs).
+        run: |
+          APP="$(ls -d release/mac*/*.app | head -1)"
+          if [ -z "$CSC_LINK" ]; then
+            echo "::notice title=macOS signing::Not signed (no CSC_LINK secret): ad-hoc build, users need Open Anyway"
+            exit 0
+          fi
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          xcrun stapler validate "$APP"
+          codesign -dv "$APP" 2>&1 | grep -q '^Authority=Developer ID Application' || { echo "::error title=macOS signing::Not signed with a Developer ID certificate"; exit 1; }
+          GK="$(spctl --assess --type execute -vv "$APP" 2>&1 | tr '\n' ' ')"
+          echo "$GK" | grep -q 'accepted' || { echo "::error title=macOS signing::Gatekeeper rejected the app: $GK"; exit 1; }
+          echo "::notice title=macOS signing::Developer ID signed, notarized and stapled; Gatekeeper accepts it ($(echo "$GK" | grep -o 'source=[^ ]*'))"
       - name: Keep installers as workflow artifacts
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4
