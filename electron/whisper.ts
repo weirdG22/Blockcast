@@ -2,7 +2,8 @@
  * Native transcription with whisper.cpp (whisper-cli): Metal on Apple Silicon, multi-threaded CPU on Windows.
  *
  * Flow: ffmpeg extracts the requested channels as 16 kHz mono → whisper-cli with one word per segment
- * (`-ml 1 -sow`) and JSON output → word timings converted to source frames for the renderer.
+ * (`-ml 1 -sow`), DTW word times and full JSON output → words placed on the audio (align.ts) → converted to source
+ * frames for the renderer.
  * Models are downloaded on demand into the app's data folder and shared by all projects.
  */
 import { app, net, type IpcMain, type WebContents } from "electron";
@@ -12,6 +13,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { keptPieces, toSourceRange, type Piece } from "../src/lib/audio/quiet";
+import { alignWords, dtwPreset, levelsDb, type HeardWord } from "../src/lib/transcription/align";
 import { cleanWords } from "../src/lib/transcription/clean";
 import { binPath, runFfmpeg } from "./tools";
 
@@ -42,12 +44,8 @@ interface TranscribeRequest {
   quiet?: [number, number][];
 }
 
-/**
- * Cut [start, end]-second ranges out of a 16-bit mono WAV, packing what's left with short silent gaps,
- * so Whisper hears only this mic's own speaker without long silences (which throw off its word timing).
- * Returns the pieces (in the file's sample rate) for mapping word times back.
- */
-async function packWithout(file: string, ranges: [number, number][]): Promise<{ pieces: Piece[]; rate: number }> {
+/** The samples of the 16-bit mono WAV ffmpeg wrote. */
+async function readWav16(file: string): Promise<{ pcm: Int16Array; rate: number }> {
   const buf = await fsp.readFile(file);
   let pos = 12;
   let rate = 16000;
@@ -60,34 +58,55 @@ async function packWithout(file: string, ranges: [number, number][]): Promise<{ 
       const len = Math.min(size, buf.length - at) >> 1;
       const pcm = new Int16Array(len);
       for (let i = 0; i < len; i++) pcm[i] = buf.readInt16LE(at + i * 2);
-      const pieces = keptPieces(len, ranges.map(([x, y]) => [Math.round(x * rate), Math.round(y * rate)] as const), Math.round(rate * 0.5));
-      const total = pieces.length ? pieces[pieces.length - 1].out + pieces[pieces.length - 1].len : 0;
-      const out = Buffer.alloc(44 + total * 2);
-      out.write("RIFF", 0);
-      out.writeUInt32LE(36 + total * 2, 4);
-      out.write("WAVEfmt ", 8);
-      out.writeUInt32LE(16, 16);
-      out.writeUInt16LE(1, 20);
-      out.writeUInt16LE(1, 22);
-      out.writeUInt32LE(rate, 24);
-      out.writeUInt32LE(rate * 2, 28);
-      out.writeUInt16LE(2, 32);
-      out.writeUInt16LE(16, 34);
-      out.write("data", 36);
-      out.writeUInt32LE(total * 2, 40);
-      const fade = Math.round(rate * 0.01);
-      for (const p of pieces) {
-        for (let i = 0; i < p.len; i++) {
-          const g = Math.min(1, (i + 1) / fade, (p.len - i) / fade);
-          out.writeInt16LE(Math.round(pcm[p.src + i] * g), 44 + (p.out + i) * 2);
-        }
-      }
-      await fsp.writeFile(file, out);
-      return { pieces, rate };
+      return { pcm, rate };
     }
     pos += 8 + size + (size & 1);
   }
   throw new Error("Unexpected audio format from ffmpeg");
+}
+
+async function writeWav16(file: string, pcm: Int16Array, rate: number) {
+  const out = Buffer.alloc(44 + pcm.length * 2);
+  out.write("RIFF", 0);
+  out.writeUInt32LE(36 + pcm.length * 2, 4);
+  out.write("WAVEfmt ", 8);
+  out.writeUInt32LE(16, 16);
+  out.writeUInt16LE(1, 20);
+  out.writeUInt16LE(1, 22);
+  out.writeUInt32LE(rate, 24);
+  out.writeUInt32LE(rate * 2, 28);
+  out.writeUInt16LE(2, 32);
+  out.writeUInt16LE(16, 34);
+  out.write("data", 36);
+  out.writeUInt32LE(pcm.length * 2, 40);
+  for (let i = 0; i < pcm.length; i++) out.writeInt16LE(pcm[i], 44 + i * 2);
+  await fsp.writeFile(file, out);
+}
+
+/**
+ * Cut [start, end]-second ranges out of the audio, packing what's left with short silent gaps, so Whisper hears
+ * only this mic's own speaker without long silences (which throw off its word timing). Returns the packed audio
+ * and the pieces for mapping word times back.
+ */
+function packWithout(pcm: Int16Array, rate: number, ranges: [number, number][]): { packed: Int16Array; pieces: Piece[] } {
+  const pieces = keptPieces(pcm.length, ranges.map(([x, y]) => [Math.round(x * rate), Math.round(y * rate)] as const), Math.round(rate * 0.5));
+  const total = pieces.length ? pieces[pieces.length - 1].out + pieces[pieces.length - 1].len : 0;
+  const packed = new Int16Array(total);
+  const fade = Math.round(rate * 0.01);
+  for (const p of pieces) {
+    for (let i = 0; i < p.len; i++) {
+      const g = Math.min(1, (i + 1) / fade, (p.len - i) / fade);
+      packed[p.out + i] = Math.round(pcm[p.src + i] * g);
+    }
+  }
+  return { packed, pieces };
+}
+
+/** One word per segment, from `-ojf` output. `t_dtw` is in 10 ms units, -1 when DTW is off. */
+interface WhisperSegment {
+  offsets: { from: number; to: number };
+  text: string;
+  tokens?: { text: string; t_dtw?: number }[];
 }
 
 const running = new Map<string, ChildProcess[]>();
@@ -151,13 +170,21 @@ export function registerWhisper(ipc: IpcMain, pathForMediaUrl: (url: string) => 
         register: (p) => running.get(req.jobId)?.push(p),
       });
       if (cancelled.has(req.jobId)) throw new Error("cancelled");
-      // Multitrack: leave out the stretches where someone else is talking (their bleed on this mic).
-      const packed = req.quiet?.length ? await packWithout(wav, req.quiet) : undefined;
-      if (packed && !packed.pieces.length) return { words: [] };
-      const toSrc = (fromMs: number, toMs: number) => {
-        const [a, b] = packed
-          ? toSourceRange(packed.pieces, Math.round((fromMs / 1000) * packed.rate), Math.round((toMs / 1000) * packed.rate)).map((f) => f / packed.rate)
-          : [fromMs / 1000, toMs / 1000];
+      // Multitrack: leave out the stretches where someone else is talking (their bleed on this mic). The audio
+      // Whisper hears is kept, to place its words on.
+      const read = await readWav16(wav);
+      const rate = read.rate;
+      let heard = read.pcm;
+      let pieces: Piece[] | undefined;
+      if (req.quiet?.length) {
+        const p = packWithout(read.pcm, rate, req.quiet);
+        if (!p.pieces.length) return { words: [] };
+        heard = p.packed;
+        pieces = p.pieces;
+        await writeWav16(wav, heard, rate);
+      }
+      const toSrc = (from: number, to: number) => {
+        const [a, b] = pieces ? toSourceRange(pieces, Math.round(from * rate), Math.round(to * rate)).map((f) => f / rate) : [from, to];
         return { start: Math.round(a * req.sampleRate), end: Math.round(b * req.sampleRate) };
       };
 
@@ -166,33 +193,32 @@ export function registerWhisper(ipc: IpcMain, pathForMediaUrl: (url: string) => 
       const args = [
         "-m", modelPath(req.model), "-f", wav, "-t", String(threads),
         "-l", req.language || (req.model.endsWith(".en") ? "en" : "auto"),
-        "-ml", "1", "-sow", "-oj", "-of", work, "-pp", "--prompt", FILLER_PROMPT,
+        "-ml", "1", "-sow", "-ojf", "-of", work, "-pp", "--prompt", FILLER_PROMPT,
         // Don't write caption notes like [VIDEO PLAYBACK] or (music), or subtitle turn dashes (OpenAI's
         // Whisper suppresses these by default; whisper.cpp only on request).
         "-sns",
       ];
-      await new Promise<void>((resolve, reject) => {
-        const p = spawn(cli, args, { windowsHide: true, cwd: path.dirname(cli) });
-        running.get(req.jobId)?.push(p);
-        let err = "";
-        const onData = (d: Buffer) => {
-          const s = d.toString();
-          err = (err + s).slice(-6000);
-          const m = /progress\s*=\s*(\d+)%/.exec(s);
-          if (m) progress(Number(m[1]) / 100, "Transcribing");
-        };
-        p.stderr.on("data", onData);
-        p.stdout.on("data", onData);
-        p.on("error", reject);
-        p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(cancelled.has(req.jobId) ? "cancelled" : err.split("\n").filter(Boolean).slice(-3).join(" ") || `whisper-cli exited with ${code}`))));
-      });
+      // Word times from the model's attention (much steadier than the default heuristic; needs flash attention off).
+      const dtw = dtwPreset(req.model);
+      try {
+        await runWhisper(cli, dtw ? [...args, "-nfa", "-dtw", dtw] : args, req.jobId, progress);
+      } catch (err) {
+        if (!dtw || cancelled.has(req.jobId)) throw err;
+        console.warn("whisper-cli failed with DTW, retrying without:", (err as Error).message);
+        await runWhisper(cli, args, req.jobId, progress);
+      }
 
-      // 3) JSON → words in source frames.
-      const json = JSON.parse(await fsp.readFile(`${work}.json`, "utf8")) as {
-        transcription?: { offsets: { from: number; to: number }; text: string }[];
-      };
-      const raw = (json.transcription ?? [])
-        .map((s) => ({ text: s.text.replace(/\s+$/, ""), ...toSrc(s.offsets.from, s.offsets.to) }))
+      // 3) JSON → words placed on the audio Whisper heard → source frames.
+      const json = JSON.parse(await fsp.readFile(`${work}.json`, "utf8")) as { transcription?: WhisperSegment[] };
+      const heardWords: HeardWord[] = (json.transcription ?? [])
+        .filter((s) => /\S/.test(s.text))
+        .map((s) => {
+          const dtwCs = s.tokens?.find((t) => !t.text.startsWith("[_") && t.text.trim())?.t_dtw;
+          return { text: s.text.replace(/\s+$/, ""), from: s.offsets.from / 1000, to: s.offsets.to / 1000, dtw: dtwCs !== undefined && dtwCs >= 0 ? dtwCs / 100 : undefined };
+        });
+      const placed = alignWords(heardWords, levelsDb(heard, rate, 1 / 32768));
+      const raw = placed
+        .map((w) => ({ text: w.text, ...toSrc(w.start, w.end) }))
         .map((w) => ({ ...w, text: w.text.startsWith(" ") ? w.text : ` ${w.text}` }));
       const words = cleanWords(raw, req.sampleRate);
       progress(1, "Transcribing");
@@ -210,5 +236,23 @@ export function registerWhisper(ipc: IpcMain, pathForMediaUrl: (url: string) => 
   ipc.on("whisper:cancel", (_e, jobId: string) => {
     cancelled.add(jobId);
     for (const p of running.get(jobId) ?? []) p.kill();
+  });
+}
+
+function runWhisper(cli: string, args: string[], jobId: string, progress: (fraction: number, label: string) => void) {
+  return new Promise<void>((resolve, reject) => {
+    const p = spawn(cli, args, { windowsHide: true, cwd: path.dirname(cli) });
+    running.get(jobId)?.push(p);
+    let err = "";
+    const onData = (d: Buffer) => {
+      const s = d.toString();
+      err = (err + s).slice(-6000);
+      const m = /progress\s*=\s*(\d+)%/.exec(s);
+      if (m) progress(Number(m[1]) / 100, "Transcribing");
+    };
+    p.stderr.on("data", onData);
+    p.stdout.on("data", onData);
+    p.on("error", reject);
+    p.on("close", (code) => (code === 0 ? resolve() : reject(new Error(cancelled.has(jobId) ? "cancelled" : err.split("\n").filter(Boolean).slice(-3).join(" ") || `whisper-cli exited with ${code}`))));
   });
 }
