@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
-import { canUseFolders, desktop } from "@/lib/desktop";
+import { APP_NAME } from "@/lib/brand";
+import { canUseFolders, desktop, type UpdateStatus } from "@/lib/desktop";
 import { inputsFromFiles } from "@/lib/import";
 import { newProject } from "@/lib/project/defaults";
 import { getCache } from "@/lib/storage/local";
@@ -47,6 +48,69 @@ function rowColor(id: string) {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
   return ROW_COLORS[Math.abs(h) % ROW_COLORS.length];
+}
+
+function updateText(s: UpdateStatus) {
+  switch (s.state) {
+    case "checking":
+      return "Checking for updates…";
+    case "none":
+      return "You're up to date.";
+    case "available":
+      return `Version ${s.version} is available.`;
+    case "downloading":
+      return `Downloading ${s.version ? `version ${s.version}` : "the update"}…${s.percent !== undefined ? ` ${Math.round(s.percent)}%` : ""}`;
+    case "ready":
+      return `Version ${s.version} is ready.`;
+    case "error":
+      return "Couldn't check for updates. Check your connection and try again.";
+    case "unavailable":
+      return "Update checks only run in installed release builds.";
+  }
+}
+
+/** App version, plus a "Check for updates" button in the desktop app. */
+function VersionFooter() {
+  const version = desktop?.version ?? process.env.NEXT_PUBLIC_APP_VERSION;
+  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  const [asked, setAsked] = useState(false);
+  useEffect(() => desktop?.updates.onStatus(setStatus), []);
+  // Background checks stay quiet unless they found something; results of a click always show.
+  const shown = status && (asked || status.state === "available" || status.state === "downloading" || status.state === "ready") ? status : null;
+  const busy = status?.state === "checking" || status?.state === "downloading";
+
+  return (
+    <footer className="mt-14 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-muted">
+      <span className="flex items-center gap-1.5">
+        <LogoMark size={14} />
+        {APP_NAME}
+        {version && <span className="tabular-nums">{version}</span>}
+        {!desktop && <span>· web</span>}
+      </span>
+      {desktop && (
+        <>
+          <span aria-hidden>·</span>
+          {shown && (shown.state === "available" || shown.state === "ready") ? (
+            <button className="font-semibold text-rose-300 hover:text-rose-200" onClick={() => desktop!.updates.install()}>
+              {shown.state === "ready" ? "Restart to update" : "Download"}
+            </button>
+          ) : (
+            <button
+              className="hover:text-text disabled:opacity-50"
+              disabled={busy}
+              onClick={() => {
+                setAsked(true);
+                desktop!.updates.check();
+              }}
+            >
+              Check for updates
+            </button>
+          )}
+          {shown && <span className={shown.state === "error" ? "text-warn" : undefined}>{updateText(shown)}</span>}
+        </>
+      )}
+    </footer>
+  );
 }
 
 function whereLabel(r: RecentEntry) {
@@ -179,6 +243,7 @@ export default function Home() {
             Browser storage used: {(usage.usage / 1e9).toFixed(2)} GB of {(usage.quota / 1e9).toFixed(0)} GB available (waveforms and caches)
           </div>
         )}
+        <VersionFooter />
       </div>
     </div>
   );

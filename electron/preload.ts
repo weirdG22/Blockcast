@@ -134,5 +134,6 @@ contextBridge.exposeInMainWorld("desktop", {
       return () => ipcRenderer.removeListener("update:status", h);
     },
     install: () => ipcRenderer.send("update:install"),
+    check: () => ipcRenderer.send("update:check"),
   },
 });

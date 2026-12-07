@@ -16,7 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Readable } from "node:stream";
 import { registerTools } from "./tools";
-import { setupUpdater } from "./updater";
+import { checkForUpdates, setupUpdater } from "./updater";
 
 const DEV_URL = process.env.ELECTRON_START_URL;
 const APP_ORIGIN = "app://local";
@@ -35,6 +35,9 @@ const ISOLATION = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-E
 // projects, settings and downloaded Whisper models carry over. A separate profile is used for automated tests.
 // (Both must be set before the app is ready.)
 app.setPath("userData", process.env.PODCAST_EDITOR_USER_DATA ?? path.join(app.getPath("appData"), "podcast-audio-editor"));
+// Display name for menus ("About/Hide/Quit Blockcast") and the About box; set after pinning userData, which it would
+// otherwise rename.
+app.setName("Blockcast");
 
 let win: BrowserWindow | null = null;
 let allowClose = false;
@@ -346,7 +349,25 @@ function buildMenu() {
     registerAccelerator: false,
   });
   const template: MenuItemConstructorOptions[] = [
-    ...(isMac ? [{ role: "appMenu" as const }] : []),
+    ...(isMac
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: "about" as const },
+              { label: "Check for Updates…", click: () => checkForUpdates("menu") },
+              { type: "separator" as const },
+              { role: "services" as const },
+              { type: "separator" as const },
+              { role: "hide" as const },
+              { role: "hideOthers" as const },
+              { role: "unhide" as const },
+              { type: "separator" as const },
+              { role: "quit" as const },
+            ],
+          },
+        ]
+      : []),
     {
       label: "&File",
       submenu: [
@@ -414,6 +435,7 @@ function buildMenu() {
       ],
     },
     { role: "windowMenu" },
+    ...(isMac ? [] : [{ label: "&Help", submenu: [{ label: "Check for Updates…", click: () => checkForUpdates("menu") }] }]),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -503,7 +525,7 @@ if (!app.requestSingleInstanceLock()) {
     buildMenu();
     createWindow();
     handleArgv(process.argv);
-    if (app.isPackaged) setupUpdater(() => win);
+    setupUpdater(() => win); // does nothing but answer "not available" outside packaged release builds
     app.on("activate", () => {
       if (!BrowserWindow.getAllWindows().length) createWindow();
     });

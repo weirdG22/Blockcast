@@ -99,10 +99,18 @@ export interface DesktopBridge {
   setDirty(dirty: boolean): void;
 
   updates: {
-    onStatus(cb: (s: { state: "available" | "downloading" | "ready" | "error" | "none"; version?: string; percent?: number }) => void): () => void;
+    onStatus(cb: (s: UpdateStatus) => void): () => void;
     install(): void;
+    /** Checks GitHub now; the answer arrives through onStatus ("checking", then "none", "available"/"downloading", or "error"). */
+    check(): void;
   };
 }
+
+export type UpdateStatus = {
+  state: "checking" | "none" | "available" | "downloading" | "ready" | "error" | "unavailable";
+  version?: string;
+  percent?: number;
+};
 
 export const desktop: DesktopBridge | undefined =
   typeof window !== "undefined" ? (window as unknown as { desktop?: DesktopBridge }).desktop : undefined;

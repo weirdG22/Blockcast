@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { desktop } from "@/lib/desktop";
+import { desktop, type UpdateStatus } from "@/lib/desktop";
 import { ACTIONS, type ActionId } from "@/lib/keymap";
 import { newProject } from "@/lib/project/defaults";
 import { runAction } from "@/state/actions";
@@ -9,13 +9,19 @@ import { useEditor } from "@/state/store";
 
 const ACTION_IDS = new Set<string>(ACTIONS.map((a) => a.id));
 
-type UpdateState = { state: "available" | "downloading" | "ready" | "error" | "none"; version?: string; percent?: number };
-
 /** Wires the desktop shell (native menu, open-with, window close, updates) to the app. Renders nothing on the web. */
 export function DesktopIntegration() {
-  const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const [hidden, setHidden] = useState(false);
-  useEffect(() => (desktop ? desktop.updates.onStatus((s) => setUpdate(s)) : undefined), []);
+  useEffect(
+    () =>
+      desktop?.updates.onStatus((s) => {
+        // A fresh manual check brings back a banner dismissed with "Later".
+        if (s.state === "checking") setHidden(false);
+        if (s.state === "available" || s.state === "ready" || s.state === "downloading") setUpdate(s);
+      }),
+    [],
+  );
   useEffect(() => {
     if (!desktop) return;
     const offMenu = desktop.onMenu((action) => {
@@ -54,7 +60,7 @@ export function DesktopIntegration() {
       <span>
         {update.state === "ready" ? `Version ${update.version} is ready.` : `Version ${update.version} is available.`}
       </span>
-      <button className="rounded bg-accent px-2 py-1 font-medium text-white" onClick={() => desktop?.updates.install()}>
+      <button className="rounded bg-linear-to-br from-rose-500 to-orange-500 px-2 py-1 font-semibold text-white" onClick={() => desktop?.updates.install()}>
         {update.state === "ready" ? "Restart to update" : "Download"}
       </button>
       <button className="text-muted hover:text-text" onClick={() => setHidden(true)}>Later</button>

@@ -4,6 +4,8 @@ import type { NextConfig } from "next";
 const desktop = process.env.BUILD_TARGET === "desktop";
 
 const nextConfig: NextConfig = {
+  // Shown on the home screen of the web version (the desktop app reports its own running version).
+  env: { NEXT_PUBLIC_APP_VERSION: process.env.npm_package_version ?? "" },
   ...(desktop
     ? { output: "export" as const, distDir: "out" }
     : {
