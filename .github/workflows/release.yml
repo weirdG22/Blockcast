@@ -34,7 +34,8 @@ jobs:
 
   build:
     needs: release
-    if: ${{ !failure() && !cancelled() }}
+    # Skip the test build for `npm version` commits pushed to main: their tag builds and publishes them anyway.
+    if: ${{ !failure() && !cancelled() && !(github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'Release ')) }}
     strategy:
       fail-fast: false
       matrix:
