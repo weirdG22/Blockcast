@@ -120,6 +120,26 @@ export function detectSilences(f: TimelineFeatures, p: SilenceParams): Detection
   return out;
 }
 
+/* --------------------------------------- shared --------------------------------------- */
+
+/** Other mics with their speaking level, for telling a mic's own sounds from someone else's leaking in. */
+export type OtherMics = { t: TrackFeatures; speechDb: number }[];
+
+/**
+ * Someone else is talking over hops [a, b): another mic is near its speaking level and clearly louder than `level`
+ * (this mic's loudest hop there). Quiet sounds on a mic at such moments are usually that person's speech leaking in.
+ */
+function louderElsewhere(others: OtherMics, a: number, b: number, level: number): boolean {
+  return others.some(({ t: u, speechDb }) => {
+    let um = -120;
+    for (let i = Math.max(0, a); i < Math.min(b, u.rmsDb.length); i++) um = Math.max(um, u.rmsDb[i]);
+    return um > level + 6 && um > speechDb - 15;
+  });
+}
+
+const otherMics = (f: TimelineFeatures, t: TrackFeatures): OtherMics =>
+  f.tracks.filter((o) => o !== t).map((o) => ({ t: o, speechDb: levelStats(o.rmsDb).speechDb }));
+
 /* --------------------------------------- breaths --------------------------------------- */
 
 export interface BreathParams {
@@ -137,7 +157,7 @@ export const DEFAULT_BREATH: BreathParams = { sensitivity: 0.5, action: "duck", 
  */
 const SIBILANT_RATIO = 0.8;
 
-function detectBreathsOnTrack(t: TrackFeatures, f: TimelineFeatures, p: BreathParams, others: { t: TrackFeatures; speechDb: number }[]): Detection[] {
+function detectBreathsOnTrack(t: TrackFeatures, f: TimelineFeatures, p: BreathParams, others: OtherMics): Detection[] {
   const { noiseFloorDb, speechDb } = levelStats(t.rmsDb);
   const hopS = f.hop / f.sampleRate;
   const s = p.sensitivity;
@@ -170,12 +190,7 @@ function detectBreathsOnTrack(t: TrackFeatures, f: TimelineFeatures, p: BreathPa
     // A hiss concentrated above 5 kHz is an S (or the tail of a T), not a breath: breath noise sits lower.
     if (vhf > mid * SIBILANT_RATIO) continue;
     // Another mic is talking much louder at the same moment: this is their speech leaking into this mic.
-    const bleed = others.some(({ t: u, speechDb: uSpeech }) => {
-      let um = -120;
-      for (let i = a; i < b; i++) um = Math.max(um, u.rmsDb[i]);
-      return um > maxDb + 6 && um > uSpeech - 15;
-    });
-    if (bleed) continue;
+    if (louderElsewhere(others, a, b, maxDb)) continue;
     const start = a * f.hop;
     const end = b * f.hop;
     out.push({
@@ -193,10 +208,7 @@ function detectBreathsOnTrack(t: TrackFeatures, f: TimelineFeatures, p: BreathPa
 }
 
 export function detectBreaths(f: TimelineFeatures, p: BreathParams): Detection[] {
-  const tracks = f.tracks.map((t) => ({ t, speechDb: levelStats(t.rmsDb).speechDb }));
-  return f.tracks
-    .flatMap((t) => detectBreathsOnTrack(t, f, p, tracks.filter((o) => o.t !== t)))
-    .sort((a, b) => a.start - b.start);
+  return f.tracks.flatMap((t) => detectBreathsOnTrack(t, f, p, otherMics(f, t))).sort((a, b) => a.start - b.start);
 }
 
 /* --------------------------------------- bumps & clicks --------------------------------------- */
@@ -213,8 +225,21 @@ export function detectBumps(f: TimelineFeatures, p: BumpParams): Detection[] {
   const hopS = f.hop / f.sampleRate;
   const s = p.sensitivity;
   for (const t of f.tracks) {
-    const { noiseFloorDb } = levelStats(t.rmsDb);
+    const { noiseFloorDb, speechDb } = levelStats(t.rmsDb);
+    const others = otherMics(f, t);
     const ctx = Math.round(0.08 / hopS);
+    // Lip smacks and breathy "wh"/"h" starts come up to 0.25 s before the word reaches speaking level.
+    const onset = Math.round(0.3 / hopS);
+    /**
+     * Not a bump or click to remove: the start of a word (P and B pops, T and K bursts reach speaking level right
+     * after), or someone else's sound leaking in while their mic is much louder.
+     */
+    const partOfSpeech = (a: number, b: number) => {
+      for (let k = b; k < Math.min(f.count, b + onset); k++) if (t.rmsDb[k] > speechDb - 12) return true;
+      let level = -120;
+      for (let k = a; k < b; k++) level = Math.max(level, t.rmsDb[k]);
+      return louderElsewhere(others, a, b, level);
+    };
     for (let i = ctx; i < f.count; i++) {
       // Average level just before this hop.
       let prev = 0;
@@ -225,6 +250,10 @@ export function detectBumps(f: TimelineFeatures, p: BumpParams): Detection[] {
       if (t.lfRatio[i] > 0.6 - s * 0.15 && jump > 20 - s * 8 && t.peakDb[i] > noiseFloorDb + 24) {
         let e = i + 1;
         while (e < f.count && e - i < Math.round(0.35 / hopS) && t.lfRatio[e] > 0.4 && t.rmsDb[e] > noiseFloorDb + 8) e++;
+        if (partOfSpeech(i, e)) {
+          i = e;
+          continue;
+        }
         out.push({
           id: did("bmp"),
           kind: "bump",
@@ -241,6 +270,7 @@ export function detectBumps(f: TimelineFeatures, p: BumpParams): Detection[] {
       // Click / pop: very high crest factor on a single hop in otherwise quiet audio.
       const crest = t.peakDb[i] - t.rmsDb[i];
       if (crest > 24 - s * 6 && jump > 22 - s * 8 && t.hfRatio[i] > 0.3 && prevDb < noiseFloorDb + 12) {
+        if (partOfSpeech(i, i + 1)) continue;
         out.push({
           id: did("clk"),
           kind: "click",
@@ -261,6 +291,76 @@ export function detectBumps(f: TimelineFeatures, p: BumpParams): Detection[] {
 /* --------------------------------------- fillers --------------------------------------- */
 
 export const FILLER_WORDS = ["um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "ahh", "hmm", "mm", "mhm", "eh"];
+
+/** Where a filler actually sits in a mic's audio. Frames, like the input. */
+export interface FillerFit {
+  start: number;
+  end: number;
+  /** Quiet on both sides: cutting it won't clip the words around it. */
+  clean: boolean;
+  /** False when nothing near the transcript's timing is loud enough to be the filler (a mistimed word). */
+  audible: boolean;
+}
+
+/**
+ * Fit a transcript filler's loose timing (Whisper often stretches "uh" over the following pause or into the next
+ * word) to the sound on the speaker's own mic: take the loudest moment near the word's start, then walk out to the
+ * first real pause on each side (`dipDb` under the filler and `pauseDb` under the speaker's usual speech level, so a
+ * slight dip between loud words doesn't count), and step `padHops` into each pause.
+ */
+export function fitFiller(
+  rmsDb: Float32Array,
+  { noiseFloorDb, speechDb }: { noiseFloorDb: number; speechDb: number },
+  hop: number,
+  sampleRate: number,
+  start: number,
+  end: number,
+  {
+    dipDb = 12,
+    pauseDb = 15,
+    padHops = 2,
+    notBefore = 0,
+    notAfter = Infinity,
+  }: {
+    dipDb?: number;
+    pauseDb?: number;
+    padHops?: number;
+    /** End of the speaker's previous word and start of their next one (frames): the filler can't reach into them. */
+    notBefore?: number;
+    notAfter?: number;
+  } = {},
+): FillerFit {
+  const n = rmsDb.length;
+  const hopS = hop / sampleRate;
+  const hs = Math.max(0, Math.min(n - 1, Math.floor(start / hop)));
+  const he = Math.max(hs + 1, Math.min(n, Math.ceil(end / hop)));
+  const span = Math.max(hs + 1, Math.min(he, hs + Math.round(0.4 / hopS)));
+  let anchor = hs;
+  for (let i = hs; i < span; i++) if (rmsDb[i] > rmsDb[anchor]) anchor = i;
+  const peak = rmsDb[anchor];
+  if (peak < noiseFloorDb + 15) return { start, end, clean: false, audible: false };
+  const thr = Math.max(Math.min(peak - dipDb, speechDb - pauseDb), noiseFloorDb + 6);
+  const limA = Math.min(anchor, Math.max(0, hs - Math.round(0.25 / hopS), Math.ceil(notBefore / hop)));
+  const limB = Math.max(anchor, Math.min(n - 1, he + Math.round(0.3 / hopS), Math.floor(notAfter / hop) - 1));
+  let a = anchor;
+  while (a > limA && rmsDb[a - 1] >= thr) a--;
+  let b = anchor;
+  while (b < limB && rmsDb[b + 1] >= thr) b++;
+  // Stopped by a dip, not by the search limit.
+  const cleanA = a > 0 && rmsDb[a - 1] < thr;
+  const cleanB = b + 1 < n && rmsDb[b + 1] < thr;
+  const quietest = (lo: number, hi: number) => {
+    let q = lo;
+    for (let i = lo; i <= hi; i++) if (rmsDb[i] < rmsDb[q]) q = i;
+    return q;
+  };
+  if (!cleanA) a = quietest(limA, anchor);
+  if (!cleanB) b = quietest(anchor, limB);
+  if (cleanA) for (let k = 0; k < padHops && a > 0 && rmsDb[a - 1] < thr; k++) a--;
+  if (cleanB) for (let k = 0; k < padHops && b + 1 < n && rmsDb[b + 1] < thr; k++) b++;
+  const clean = cleanA && cleanB && (b - a + 1) * hopS >= 0.06;
+  return { start: a * hop, end: (b + 1) * hop, clean, audible: true };
+}
 
 export function isFillerWord(text: string, extra: readonly string[] = []): boolean {
   const w = text.toLowerCase().replace(/[^a-z']/g, "");

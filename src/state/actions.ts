@@ -4,7 +4,7 @@
  */
 import {
   DEFAULT_BREATH, DEFAULT_BUMP, DEFAULT_SILENCE,
-  detectBreaths, detectBumps, detectSilences, isFillerWord,
+  detectBreaths, detectBumps, detectSilences, fitFiller, isFillerWord, levelStats,
   type BreathParams, type BumpParams, type Detection, type SilenceParams,
 } from "@/lib/analysis/detect";
 import type { TimelineFeatures } from "@/lib/analysis/features";
@@ -446,10 +446,11 @@ export function runDetectors(f: TimelineFeatures, params: CleanupParams): Detect
   if (params.silence.enabled) dets.push(...detectSilences(f, params.silence));
   if (params.breath.enabled) dets.push(...detectBreaths(f, params.breath));
   if (params.bump.enabled) dets.push(...detectBumps(f, params.bump));
-  if (params.fillers.enabled) dets.push(...detectFillers(params.fillers.padSeconds));
-  if (params.bleed.enabled && f.tracks.length > 1) {
+  const map = f.tracks.length > 1 && (params.fillers.enabled || params.bleed.enabled) ? speakerActivity(f) : undefined;
+  if (params.fillers.enabled) dets.push(...detectFillers(params.fillers.padSeconds, f, map));
+  if (params.bleed.enabled && map) {
     const names = Object.fromEntries((S().project?.tracks ?? []).map((t) => [t.id, t.name]));
-    dets.push(...detectBleed(speakerActivity(f), names, params.bleed));
+    dets.push(...detectBleed(map, names, params.bleed));
   }
   return dets.sort((a, b) => a.start - b.start);
 }
@@ -480,32 +481,74 @@ export async function analyzeForCleanup(params: CleanupParams = DEFAULT_CLEANUP)
   useEditor.setState({ detections: dets, detectionsVersion: S().editVersion, panel: "cleanup" });
 }
 
-export function detectFillers(padSeconds: number): Detection[] {
+/**
+ * Filler words from the transcripts. With analysis features, each one is fitted to the sound on the speaker's mic
+ * (transcript timing for fillers is loose): fillers with a clear gap on both sides are cut, ones running straight into
+ * the next word are listed but left off for review, and ones with no sound on that mic (mistimed words) are skipped.
+ * When someone else is talking at the same moment, the filler is muted on its own mic instead of cut, since a cut
+ * would take the same slice out of the other person's speech.
+ */
+export function detectFillers(padSeconds: number, f?: TimelineFeatures, map?: SpeakerMap): Detection[] {
   const { project, transcripts } = S();
   if (!project) return [];
-  const pad = Math.round(padSeconds * project.sampleRate);
+  const sr = project.sampleRate;
+  const pad = Math.round(padSeconds * sr);
+  // Every track's spoken words on the timeline, to see who else is talking during a filler.
+  const words = project.tracks.map((track) =>
+    Object.values(transcripts)
+      .filter((tr) => track.clips.some((c) => c.sourceId === tr.sourceId && c.channels.join(",") === tr.channels.join(",")))
+      .flatMap((tr) =>
+        cleanWords(tr.words, sr)
+          .filter((w) => !w.bleed && /[a-z0-9]/i.test(w.text))
+          .flatMap((w) => sourceRangeToTimeline(track, tr.sourceId, w.start, w.end).map((r) => ({ ...r, text: w.text }))),
+      ),
+  );
+  const minOverlap = Math.round(0.03 * sr);
   const out: Detection[] = [];
-  for (const track of project.tracks) {
-    for (const tr of Object.values(transcripts)) {
-      if (!track.clips.some((c) => c.sourceId === tr.sourceId && c.channels.join(",") === tr.channels.join(","))) continue;
-      for (const w of cleanWords(tr.words, project.sampleRate)) {
-        if (w.bleed || !isFillerWord(w.text)) continue;
-        for (const r of sourceRangeToTimeline(track, tr.sourceId, w.start, w.end)) {
-          out.push({
-            id: uid("fil"),
-            kind: "filler",
-            start: Math.max(0, r.start - pad),
-            end: r.end + pad,
-            trackIds: [],
-            action: "cut",
-            enabled: true,
-            label: `Filler “${w.text.trim()}”`,
-          });
-        }
+  project.tracks.forEach((track, ti) => {
+    const feat = f?.tracks.find((t) => t.trackId === track.id);
+    const levels = feat ? levelStats(feat.rmsDb) : undefined;
+    const me = map ? map.trackIds.indexOf(track.id) : -1;
+    const own = [...words[ti]].sort((x, y) => x.start - y.start);
+    own.forEach((w, wi) => {
+      if (!isFillerWord(w.text)) return;
+      const name = w.text.trim().replace(/[,.!?]+$/, "");
+      if (!feat || !levels || !f) {
+        out.push({ id: uid("fil"), kind: "filler", start: Math.max(0, w.start - pad), end: w.end + pad, trackIds: [], action: "cut", enabled: true, label: `Filler “${name}”` });
+        return;
       }
-    }
-  }
-  return out;
+      const fit = fitFiller(feat.rmsDb, levels, f.hop, f.sampleRate, w.start, w.end, {
+        notBefore: own[wi - 1]?.end ?? 0,
+        notAfter: own[wi + 1]?.start ?? Infinity,
+      });
+      if (!fit.audible) return;
+      // Someone else talking here: per the speaker map, or a word of theirs in the transcript (the map can take a
+      // quiet reply under a loud filler for bleed).
+      let talkOver = words.some((ws, k) => k !== ti && ws.some((o) => Math.min(fit.end, o.end) - Math.max(fit.start, o.start) >= minOverlap));
+      if (!talkOver && map && me >= 0) {
+        const a = Math.floor(fit.start / map.hop);
+        const b = Math.ceil(fit.end / map.hop);
+        talkOver = map.own.some((own, k) => {
+          if (k === me) return false;
+          let n = 0;
+          for (let i = a; i < b && i < own.length; i++) n += own[i];
+          return n >= 3;
+        });
+      }
+      out.push({
+        id: uid("fil"),
+        kind: "filler",
+        start: fit.start,
+        end: fit.end,
+        trackIds: talkOver ? [track.id] : [],
+        action: talkOver ? "mute" : "cut",
+        rampSeconds: talkOver ? 0.01 : undefined,
+        enabled: fit.clean,
+        label: `Filler “${name}”${talkOver ? " (muted: someone else is talking)" : ""}${fit.clean ? "" : " (runs into a word: check)"}`,
+      });
+    });
+  });
+  return out.sort((x, y) => x.start - y.start);
 }
 
 export function applyDetections(list: Detection[]) {

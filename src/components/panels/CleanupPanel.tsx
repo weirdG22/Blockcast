@@ -87,7 +87,12 @@ export function CleanupPanel() {
       <Section title="Filler words">
         <Toggle checked={params.fillers.enabled} onChange={(v) => p("fillers", { enabled: v })} label="Cut “um”, “uh”, “er”…" />
         {!hasTranscript && <p className="text-[11px] text-warn">Needs a transcript — open the Transcript tab first.</p>}
-        {hasTranscript && <p className="text-[11px] text-muted">Whisper tends to drop some fillers, so this may miss a few.</p>}
+        {hasTranscript && (
+          <p className="text-[11px] text-muted">
+            Whisper tends to drop some fillers, so this may miss a few. Ones that run straight into a word are listed but left unticked, and ones said
+            over someone else are silenced on that mic instead of cut.
+          </p>
+        )}
       </Section>
       {multitrack && (
         <Section title="Mic bleed (multitrack)">
