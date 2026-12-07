@@ -15,9 +15,10 @@ const repo = process.env.GITHUB_REPOSITORY; // "owner/name", set by GitHub Actio
 
 /** @type {import("electron-builder").Configuration} */
 module.exports = {
+  // appId stays as first published: auto-update and the Windows uninstall entry are keyed on it.
   appId: "app.podcasteditor.desktop",
-  productName: "Podcast Editor",
-  copyright: "Podcast Editor",
+  productName: "Blockcast",
+  copyright: "Blockcast",
   directories: { output: "release", buildResources: "build" },
   // The main process is a self-contained esbuild bundle; the UI is the static export. No node_modules needed.
   files: ["dist-electron/**", "out/**", "!out/dev-samples/**", "!**/*.map", "package.json", "!node_modules/**/*"],
@@ -35,7 +36,7 @@ module.exports = {
     oneClick: false,
     perMachine: false,
     allowToChangeInstallationDirectory: true,
-    artifactName: "Podcast-Editor-Setup-${version}.${ext}",
+    artifactName: "Blockcast-Setup-${version}.${ext}",
   },
   mac: {
     target: [
@@ -61,9 +62,9 @@ module.exports = {
           hardenedRuntime: false,
           notarize: false,
         }),
-    artifactName: "Podcast-Editor-${version}-${arch}.${ext}",
+    artifactName: "Blockcast-${version}-${arch}.${ext}",
   },
-  dmg: { title: "Podcast Editor ${version}" },
+  dmg: { title: "Blockcast ${version}" },
   // Auto-update reads releases from the GitHub repository the app was built from.
   publish: repo ? [{ provider: "github", owner: repo.split("/")[0], repo: repo.split("/")[1], releaseType: "release" }] : null,
 };

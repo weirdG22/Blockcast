@@ -1,5 +1,5 @@
 /**
- * Electron main process for Podcast Editor.
+ * Electron main process for Blockcast.
  *
  *  - Serves the statically exported Next.js app from `app://local/` (a privileged, secure scheme, so workers,
  *    fetch, AudioWorklet and cross-origin isolation behave exactly like in Chrome).
@@ -31,8 +31,10 @@ protocol.registerSchemesAsPrivileged([
 // Isolation headers for the app (multi-threaded WASM for the in-app Whisper model).
 const ISOLATION = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "credentialless" };
 
-// Separate profile for automated tests (must be set before the app is ready).
-if (process.env.PODCAST_EDITOR_USER_DATA) app.setPath("userData", process.env.PODCAST_EDITOR_USER_DATA);
+// The profile folder keeps its original name ("podcast-audio-editor") across the rename to Blockcast, so recent
+// projects, settings and downloaded Whisper models carry over. A separate profile is used for automated tests.
+// (Both must be set before the app is ready.)
+app.setPath("userData", process.env.PODCAST_EDITOR_USER_DATA ?? path.join(app.getPath("appData"), "podcast-audio-editor"));
 
 let win: BrowserWindow | null = null;
 let allowClose = false;
@@ -428,7 +430,7 @@ function createWindow() {
     minHeight: 560,
     backgroundColor: "#080c19",
     show: false,
-    title: "Podcast Editor",
+    title: "Blockcast",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,

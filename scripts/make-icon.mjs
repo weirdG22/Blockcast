@@ -1,4 +1,5 @@
-// Generates build/icon.png (1024×1024): a rounded blue square with a white waveform.
+// Generates build/icon.png (1024×1024): the Blockcast mark, a waveform stacked from colored blocks on a navy
+// rounded square with a faint grid. Same cells as src/components/Logo.tsx and public/logo.svg (64-unit grid).
 // electron-builder converts it to .ico / .icns. Pure Node (zlib), no image libraries needed.
 import { deflateSync } from "node:zlib";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -7,40 +8,59 @@ const S = 1024;
 const px = Buffer.alloc(S * S * 4);
 
 const inRoundedRect = (x, y, x0, y0, x1, y1, r) => {
+  if (x < x0 || x > x1 || y < y0 || y > y1) return false;
   const cx = Math.min(Math.max(x, x0 + r), x1 - r);
   const cy = Math.min(Math.max(y, y0 + r), y1 - r);
   return (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
 };
+const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 
-// Waveform bars (symmetric envelope).
-const bars = [0.18, 0.34, 0.55, 0.42, 0.72, 0.9, 0.62, 0.8, 0.48, 0.66, 0.38, 0.26, 0.16];
-const barW = 44;
-const gap = 22;
-const totalW = bars.length * barW + (bars.length - 1) * gap;
-const bx0 = (S - totalW) / 2;
+// [x, y, color, opacity] in logo units; each block is 8×8 with 1.5 corner radius.
+const CELLS = [
+  [7, 28, "#f43f5e"],
+  [17, 18, "#f43f5e"], [17, 28, "#ef4444"], [17, 38, "#f43f5e"],
+  [27, 8, "#ef4444"], [27, 18, "#f97316"], [27, 28, "#f97316"], [27, 38, "#f97316"], [27, 48, "#ef4444"],
+  [37, 18, "#fb923c"], [37, 28, "#fbbf24"], [37, 38, "#fb923c"],
+  [47, 28, "#fbbf24"], [47, 8, "#38bdf8", 0.55],
+].map(([x, y, c, a = 1]) => ({ x, y, rgb: hex(c), a }));
 
+const U = 12.5; // px per logo unit: the 48-unit mark spans 600 px
+const toPx = (u, centre) => 512 + (u - centre) * U;
+const blocks = CELLS.map((c) => ({ ...c, x0: toPx(c.x, 31), y0: toPx(c.y, 32), x1: toPx(c.x + 8, 31), y1: toPx(c.y + 8, 32) }));
+const BODY = [64, 64, S - 64, S - 64, 200];
+const top = hex("#141e38");
+const bottom = hex("#080c19");
+
+const N = 4; // supersamples per axis
 for (let y = 0; y < S; y++) {
   for (let x = 0; x < S; x++) {
-    const i = (y * S + x) * 4;
-    // Supersample the rounded square edge for smooth corners.
-    let cover = 0;
-    for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) if (inRoundedRect(x + (sx + 0.5) / 4, y + (sy + 0.5) / 4, 64, 64, S - 64, S - 64, 200)) cover++;
-    if (!cover) continue;
-    const t = y / S;
-    // Gradient #3b82f6 → #1d4ed8
-    let r = Math.round(59 + (29 - 59) * t);
-    let g = Math.round(130 + (78 - 130) * t);
-    let b = Math.round(246 + (216 - 246) * t);
-    const k = Math.floor((x - bx0) / (barW + gap));
-    if (k >= 0 && k < bars.length && x - bx0 - k * (barW + gap) < barW) {
-      const h = bars[k] * 560;
-      const mid = S / 2;
-      if (inRoundedRect(x, y, bx0 + k * (barW + gap), mid - h / 2, bx0 + k * (barW + gap) + barW, mid + h / 2, barW / 2)) r = g = b = 255;
+    let r = 0, g = 0, b = 0, cover = 0;
+    for (let sy = 0; sy < N; sy++) {
+      for (let sx = 0; sx < N; sx++) {
+        const fx = x + (sx + 0.5) / N;
+        const fy = y + (sy + 0.5) / N;
+        if (!inRoundedRect(fx, fy, ...BODY)) continue;
+        cover++;
+        const t = fy / S;
+        let c = top.map((v, i) => v + (bottom[i] - v) * t);
+        // Faint grid through the gaps between blocks (every 10 units, offset to sit mid-gap).
+        const gx = (((fx - toPx(6, 31)) % (10 * U)) + 10 * U) % (10 * U);
+        const gy = (((fy - toPx(7, 32)) % (10 * U)) + 10 * U) % (10 * U);
+        if (gx < 3 || gy < 3) c = c.map((v) => v + (255 - v) * 0.05);
+        for (const k of blocks) {
+          if (inRoundedRect(fx, fy, k.x0, k.y0, k.x1, k.y1, 1.5 * U)) c = c.map((v, i) => v + (k.rgb[i] - v) * k.a);
+        }
+        r += c[0];
+        g += c[1];
+        b += c[2];
+      }
     }
-    px[i] = r;
-    px[i + 1] = g;
-    px[i + 2] = b;
-    px[i + 3] = Math.round((cover / 16) * 255);
+    if (!cover) continue;
+    const i = (y * S + x) * 4;
+    px[i] = Math.round(r / cover);
+    px[i + 1] = Math.round(g / cover);
+    px[i + 2] = Math.round(b / cover);
+    px[i + 3] = Math.round((cover / (N * N)) * 255);
   }
 }
 

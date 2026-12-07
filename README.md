@@ -1,4 +1,4 @@
-# Podcast Editor
+# Blockcast
 
 A podcast editor for Windows, macOS and the web. One codebase runs as:
 
@@ -72,7 +72,7 @@ Download the installer for your system from the repository's **Releases** page.
 
 The builds use no paid certificates, so the first launch needs one extra step:
 - **Windows:** SmartScreen says "Windows protected your PC". Click **More info → Run anyway**.
-- **macOS:** open the app once (it will be blocked), then go to **System Settings → Privacy & Security** and click **Open Anyway** next to "Podcast Editor". On older macOS versions, right-click the app → **Open** works too.
+- **macOS:** open the app once (it will be blocked), then go to **System Settings → Privacy & Security** and click **Open Anyway** next to "Blockcast". On older macOS versions, right-click the app → **Open** works too.
 
 **Updates:** Windows downloads new versions in the background and offers **Restart to update**. On macOS (unsigned apps can't self-update), the app tells you when a new version is out and opens the download page.
 
