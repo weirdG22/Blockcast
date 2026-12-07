@@ -4,10 +4,13 @@
  *   npm run desktop:dist          build installers for this OS into release/ (no publishing)
  *   CI (.github/workflows)        builds Windows + macOS on a version tag and publishes a GitHub Release
  *
- * No paid certificates by choice: Windows shows SmartScreen "More info → Run anyway" on first launch; the macOS
- * build is ad-hoc signed and needs a one-time "Open Anyway" (System Settings → Privacy & Security).
+ * Windows is unsigned: SmartScreen shows "More info → Run anyway" on first launch (and Smart App Control blocks it).
+ * macOS is signed with a Developer ID and notarized when the CI secrets are set (CSC_LINK + CSC_KEY_PASSWORD for the
+ * certificate, APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID for notarization); otherwise it falls back to
+ * an ad-hoc signature that needs a one-time "Open Anyway" (System Settings → Privacy & Security).
  */
 const ext = process.platform === "win32" ? ".exe" : "";
+const macSigned = process.platform === "darwin" && !!process.env.CSC_LINK;
 const repo = process.env.GITHUB_REPOSITORY; // "owner/name", set by GitHub Actions
 
 /** @type {import("electron-builder").Configuration} */
@@ -41,10 +44,23 @@ module.exports = {
     ],
     category: "public.app-category.music",
     icon: "build/icon.png",
-    // Ad-hoc signature (free, no Apple account): Apple Silicon refuses to run completely unsigned apps
-    // ("damaged"); with ad-hoc signing users only need a one-time "Open Anyway".
-    identity: "-",
-    hardenedRuntime: false,
+    ...(macSigned
+      ? {
+          // Developer ID from CSC_LINK; every binary in the bundle (helpers, whisper-cli, ffmpeg) is signed with the
+          // hardened runtime, then the app is notarized by Apple (credentials from the APPLE_* variables).
+          hardenedRuntime: true,
+          entitlements: "build/entitlements.mac.plist",
+          entitlementsInherit: "build/entitlements.mac.plist",
+          gatekeeperAssess: false,
+          notarize: true,
+        }
+      : {
+          // Ad-hoc signature (free, no Apple account): Apple Silicon refuses to run completely unsigned apps
+          // ("damaged"); with ad-hoc signing users only need a one-time "Open Anyway".
+          identity: "-",
+          hardenedRuntime: false,
+          notarize: false,
+        }),
     artifactName: "Podcast-Editor-${version}-${arch}.${ext}",
   },
   dmg: { title: "Podcast Editor ${version}" },

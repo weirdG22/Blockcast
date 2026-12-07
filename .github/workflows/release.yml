@@ -42,6 +42,13 @@ jobs:
           - os: windows-latest # x64 installer (NSIS)
           - os: macos-latest # Apple Silicon (dmg + zip), whisper.cpp built with Metal
     runs-on: ${{ matrix.os }}
+    env:
+      # macOS only: Developer ID signing + notarization. Without these secrets the Mac build is ad-hoc signed.
+      CSC_LINK: ${{ startsWith(matrix.os, 'macos') && secrets.CSC_LINK || '' }}
+      CSC_KEY_PASSWORD: ${{ startsWith(matrix.os, 'macos') && secrets.CSC_KEY_PASSWORD || '' }}
+      APPLE_ID: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_ID || '' }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+      APPLE_TEAM_ID: ${{ startsWith(matrix.os, 'macos') && secrets.APPLE_TEAM_ID || '' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

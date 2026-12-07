@@ -49,14 +49,13 @@ export function DesktopIntegration() {
     };
   }, []);
   if (!update || hidden || (update.state !== "ready" && update.state !== "available")) return null;
-  const mac = desktop?.platform === "darwin";
   return (
     <div className="fixed right-4 bottom-10 z-[55] flex items-center gap-3 rounded-lg border border-accent/50 bg-panel px-4 py-2 text-xs shadow-xl">
       <span>
         {update.state === "ready" ? `Version ${update.version} is ready.` : `Version ${update.version} is available.`}
       </span>
       <button className="rounded bg-accent px-2 py-1 font-medium text-white" onClick={() => desktop?.updates.install()}>
-        {update.state === "ready" && !mac ? "Restart to update" : "Download"}
+        {update.state === "ready" ? "Restart to update" : "Download"}
       </button>
       <button className="text-muted hover:text-text" onClick={() => setHidden(true)}>Later</button>
     </div>

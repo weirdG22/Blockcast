@@ -22,7 +22,11 @@ async function buildElectron() {
   const repo = process.env.GITHUB_REPOSITORY;
   const common = {
     bundle: true, platform: "node", target: "node22", format: "cjs", sourcemap: true, external: ["electron", "ffmpeg-static"], logLevel: "info",
-    define: { "process.env.RELEASES_URL": JSON.stringify(repo ? `https://github.com/${repo}/releases/latest` : "") },
+    define: {
+      "process.env.RELEASES_URL": JSON.stringify(repo ? `https://github.com/${repo}/releases/latest` : ""),
+      // Signed macOS builds can replace themselves (Squirrel.Mac); unsigned ones only announce updates.
+      "process.env.MAC_SIGNED": JSON.stringify(process.platform === "darwin" && process.env.CSC_LINK ? "1" : ""),
+    },
   };
   await build({ ...common, entryPoints: ["electron/main.ts"], outfile: "dist-electron/main.js" });
   await build({ ...common, entryPoints: ["electron/preload.ts"], outfile: "dist-electron/preload.js" });
