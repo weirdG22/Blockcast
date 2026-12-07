@@ -1,11 +1,19 @@
 /**
  * Who's talking, from multitrack mic levels.
  *
- * Every mic hears the other people in the room at a fairly constant offset (bleed): when the guest
- * talks, the host's mic carries the guest about 10–25 dB down. We measure that offset for every pair of
- * mics from the recording itself, predict how loud bleed should be on each mic at every moment, and call
- * a mic "talking" only while it is clearly louder than that prediction. When two people talk over each
- * other, both mics sit well above their predicted bleed, so both count as talking.
+ * Every mic hears the other people in the room (bleed). How loud that bleed is depends on the hardware:
+ * mixers like the RØDECaster gate each mic channel, so bleed sits near the floor while the talker is
+ * moderate, jumps to 15–20 dB below the talker once they're loud enough to open the gate, and stays that
+ * close for the gate's release even after the talker gets quieter. A single fixed offset per pair of mics
+ * gets this wrong both ways, so for every pair we learn from the recording itself:
+ *
+ * - a curve of how loud the talker's voice is on the other mic at each talker level, and
+ * - how close bleed gets with the gate open (the floor under any prediction).
+ *
+ * Both are learned only from moments when one person clearly has the floor and the other mic moves in
+ * lockstep with them, which is what bleed does (a mic's own speaker comes and goes independently). A mic
+ * then counts as "talking" only while it is clearly louder than the bleed predicted from everyone else.
+ * When two people talk over each other, both mics sit well above that, so both count as talking.
  *
  * Level-based, so it works with different mic gains and with loud or quiet speakers, and needs no
  * speaker-recognition model.
@@ -28,9 +36,21 @@ export interface SpeakerMap {
 export interface SpeakerOptions {
   /** How far above the predicted bleed a mic must be to count as talking. */
   marginDb: number;
+  /** Which share of bleed levels (at a given talker level) the prediction covers. */
+  bleedQuantile: number;
+  /** A talker "has the floor" within this many dB of their normal level... */
+  talkerWithinDb: number;
+  /** ...and this far ahead of every other mic. */
+  talkerLeadDb: number;
+  /** Which low share of talker-to-mic differences counts as "gate open" bleed. */
+  openQuantile: number;
+  /** Never assume bleed closer than this to the talker. */
+  minOpenDb: number;
+  /** Largest standard deviation (dB) of the talker-to-mic difference that still counts as moving in lockstep. */
+  steadyDb: number;
 }
 
-export const DEFAULT_SPEAKER_OPTIONS: SpeakerOptions = { marginDb: 6 };
+export const DEFAULT_SPEAKER_OPTIONS: SpeakerOptions = { marginDb: 6, bleedQuantile: 0.75, talkerWithinDb: 15, talkerLeadDb: 6, openQuantile: 0.1, minOpenDb: 8, steadyDb: 2 };
 
 /** Offsets below this mean two tracks are essentially the same audio: they can't be told apart. */
 const SAME_AUDIO_DB = 4;
@@ -52,6 +72,72 @@ function smooth(db: Float32Array, radius: number): Float32Array {
     out[i] = m > 1e-12 ? 10 * Math.log10(m) : -120;
   }
   return out;
+}
+
+/** Bleed curves: talker level in 2 dB bins from -100 dB, listener level in 1 dB steps from -120 dB. */
+const BIN_DB = 2;
+const LOW_DB = -100;
+const BINS = 50;
+const LEVELS = 121;
+const binOf = (db: number) => Math.max(0, Math.min(BINS - 1, Math.floor((db - LOW_DB) / BIN_DB)));
+const levelOf = (db: number) => Math.max(0, Math.min(LEVELS - 1, Math.round(db) + 120));
+
+/**
+ * Predicted bleed level per talker-level bin: the `q` quantile of what the listening mic showed, made
+ * non-decreasing (louder talk never bleeds less). Bins with too little data take the bin below; above the
+ * loudest measured bin, bleed rises with the talker.
+ */
+function fitCurve(hist: Uint32Array, q: number): Float32Array {
+  const out = new Float32Array(BINS).fill(NaN);
+  for (let b = 0; b < BINS; b++) {
+    let total = 0;
+    for (let l = 0; l < LEVELS; l++) total += hist[b * LEVELS + l];
+    if (total < 30) continue;
+    let acc = 0;
+    for (let l = 0; l < LEVELS; l++) {
+      acc += hist[b * LEVELS + l];
+      if (acc >= q * total) {
+        out[b] = l - 120;
+        break;
+      }
+    }
+  }
+  const first = out.findIndex((v) => !Number.isNaN(v));
+  if (first < 0) return out.fill(-120);
+  let last = BINS - 1;
+  while (Number.isNaN(out[last])) last--;
+  for (let b = 0; b < BINS; b++) {
+    if (b < first) out[b] = out[first];
+    else if (b > last) out[b] = out[last] + (b - last) * BIN_DB;
+    else if (Number.isNaN(out[b]) || out[b] < out[b - 1]) out[b] = out[b - 1];
+  }
+  return out;
+}
+
+/** Hops where the level difference a − b stays within ±`db` of its local mean over ±`r` hops. */
+function lockstep(a: Float32Array, b: Float32Array, r: number, db: number): Uint8Array {
+  const n = a.length;
+  const s1 = new Float64Array(n + 1);
+  const s2 = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    const d = a[i] - b[i];
+    s1[i + 1] = s1[i] + d;
+    s2[i + 1] = s2[i] + d * d;
+  }
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = Math.max(0, i - r);
+    const y = Math.min(n, i + r + 1);
+    const m = (s1[y] - s1[x]) / (y - x);
+    const v = (s2[y] - s2[x]) / (y - x) - m * m;
+    if (v <= db * db) out[i] = 1;
+  }
+  return out;
+}
+
+function quantile(vals: number[], q: number): number {
+  const s = [...vals].sort((a, b) => a - b);
+  return s[Math.floor(q * (s.length - 1))];
 }
 
 function median(vals: number[]): number {
@@ -84,21 +170,47 @@ export function speakerActivity(f: TimelineFeatures, opts: SpeakerOptions = DEFA
   const n = f.tracks.length;
   const hopS = f.hop / f.sampleRate;
   const sm = f.tracks.map((t) => smooth(t.rmsDb, Math.max(1, Math.round(0.03 / hopS))));
-  const stats = f.tracks.map((t) => levelStats(t.rmsDb));
+  const speech = f.tracks.map((t) => levelStats(t.rmsDb).speechDb);
 
-  // Bleed offset per pair, measured while u talks near its normal level and is the louder mic.
+  // Moments when one person clearly has the floor: their mic is the loudest by a clear margin and near their
+  // normal speaking level. Only these teach us what bleed looks like.
+  const talker = new Int8Array(f.count).fill(-1);
+  for (let i = 0; i < f.count; i++) {
+    let top = -1, best = -Infinity, second = -Infinity;
+    for (let k = 0; k < n; k++) {
+      const v = sm[k][i];
+      if (v > best) { second = best; best = v; top = k; } else if (v > second) second = v;
+    }
+    if (top >= 0 && best >= speech[top] - opts.talkerWithinDb && best - second >= opts.talkerLeadDb) talker[i] = top;
+  }
+
+  // Per pair, how loud u's voice is on mic t. Not a fixed offset: mic channels are often gated or expanded
+  // (the RØDECaster's are), so bleed stays near the floor while u is moderate and jumps to 15–20 dB below u
+  // once u is loud enough to open t's gate. Measured only where t moves in lockstep with u (the level
+  // difference holds steady), which is what bleed does; t's own voice would come and go on its own.
+  const curve: (Float32Array | undefined)[][] = Array.from({ length: n }, () => new Array(n).fill(undefined));
   const bleedDb: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  const openDb: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
   const minFrames = Math.round(2 / hopS);
+  const steadyR = Math.max(1, Math.round(0.05 / hopS));
   for (let u = 0; u < n; u++) {
     for (let t = 0; t < n; t++) {
       if (u === t) continue;
-      const d: number[] = [];
+      const steady = lockstep(sm[u], sm[t], steadyR, opts.steadyDb);
+      const hist = new Uint32Array(BINS * LEVELS);
+      const diffs: number[] = [];
       for (let i = 0; i < f.count; i++) {
-        if (sm[u][i] < stats[u].speechDb - 10) continue;
-        const diff = sm[u][i] - sm[t][i];
-        if (diff > 0) d.push(diff);
+        if (talker[i] !== u || !steady[i]) continue;
+        hist[binOf(sm[u][i]) * LEVELS + levelOf(sm[t][i])]++;
+        diffs.push(sm[u][i] - sm[t][i]);
       }
-      bleedDb[u][t] = d.length >= minFrames ? Math.min(40, median(d)) : FALLBACK_BLEED_DB;
+      // Too little solo talk to measure (e.g. a guest who barely speaks): assume a plain offset.
+      const known = diffs.length >= minFrames;
+      bleedDb[u][t] = known ? Math.min(40, median(diffs)) : FALLBACK_BLEED_DB;
+      curve[u][t] = known ? fitCurve(hist, opts.bleedQuantile) : undefined;
+      // Bleed with t's gate open: the closest t gets to u. A gate releases slowly, so right after a loud
+      // moment bleed can sit this close while u is already quieter, which the curve alone can't know.
+      openDb[u][t] = known ? Math.max(opts.minOpenDb, quantile(diffs, opts.openQuantile)) : FALLBACK_BLEED_DB;
     }
   }
 
@@ -113,7 +225,8 @@ export function speakerActivity(f: TimelineFeatures, opts: SpeakerOptions = DEFA
       let predicted = -Infinity;
       for (let u = 0; u < n; u++) {
         if (u === t || bleedDb[u][t] < SAME_AUDIO_DB) continue;
-        predicted = Math.max(predicted, sm[u][i] - bleedDb[u][t]);
+        const c = curve[u][t];
+        predicted = Math.max(predicted, sm[u][i] - openDb[u][t], c ? c[binOf(sm[u][i])] : -Infinity);
       }
       if (level > predicted + opts.marginDb) own[t][i] = 1;
     }
@@ -142,6 +255,70 @@ export function isOwnSpeech(map: SpeakerMap, trackId: string, ranges: { start: n
     }
   }
   return mine + others === 0 || mine / (mine + others) >= 0.15;
+}
+
+/** Share of the time around [start, end) (timeline frames, ±0.25 s) in which this mic carries its own speech. */
+export function ownFraction(map: SpeakerMap, trackId: string, start: number, end: number): number {
+  const t = map.trackIds.indexOf(trackId);
+  if (t < 0) return 0;
+  const pad = Math.round((0.25 * map.sampleRate) / map.hop);
+  const a = Math.max(0, Math.floor(start / map.hop) - pad);
+  const b = Math.min(map.count, Math.ceil(end / map.hop) + pad);
+  let mine = 0;
+  for (let i = a; i < b; i++) mine += map.own[t][i];
+  return b > a ? mine / (b - a) : 0;
+}
+
+export interface MicWords {
+  trackId: string;
+  /** Timeline frames, sorted by start. */
+  words: { text: string; start: number; end: number }[];
+}
+
+const normWord = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "");
+
+/**
+ * Phrases two mics both transcribed at about the same time: one of them only heard the other person, as
+ * bleed that the separation let through (at the very start of a recording, or around crosstalk). Word
+ * times differ between mics by up to a second, so words are matched by text within `withinS`, and only
+ * runs of two or more words in a row count (two people both saying "yeah" at once is normal). The copy
+ * on the mic with clearly less of its own speech around the phrase is returned, as [mic, word] indexes;
+ * when that isn't clear, both copies stay.
+ */
+export function duplicatePhrases(map: SpeakerMap, mics: readonly MicWords[], withinS = 1.25): [mic: number, word: number][] {
+  const within = withinS * map.sampleRate;
+  const out = new Map<string, [number, number]>();
+  for (let a = 0; a < mics.length; a++) {
+    for (let b = a + 1; b < mics.length; b++) {
+      if (mics[a].trackId === mics[b].trackId) continue;
+      const A = mics[a].words;
+      const B = mics[b].words;
+      const na = A.map((w) => normWord(w.text));
+      const nb = B.map((w) => normWord(w.text));
+      const key = (i: number, j: number) => i * B.length + j;
+      const match = new Set<number>();
+      let lo = 0;
+      for (let i = 0; i < A.length; i++) {
+        if (!na[i]) continue;
+        while (lo < B.length && B[lo].start < A[i].start - within) lo++;
+        for (let j = lo; j < B.length && B[j].start <= A[i].start + within; j++) if (na[i] === nb[j]) match.add(key(i, j));
+      }
+      for (const k of match) {
+        const i = Math.floor(k / B.length);
+        const j = k % B.length;
+        if (i > 0 && j > 0 && match.has(key(i - 1, j - 1))) continue; // not the start of a run
+        let n = 1;
+        while (i + n < A.length && j + n < B.length && match.has(key(i + n, j + n))) n++;
+        if (n < 2) continue;
+        const sa = ownFraction(map, mics[a].trackId, A[i].start, A[i + n - 1].end);
+        const sb = ownFraction(map, mics[b].trackId, B[j].start, B[j + n - 1].end);
+        if (Math.abs(sa - sb) < 0.2) continue;
+        const [mic, from] = sa < sb ? [a, i] : [b, j];
+        for (let m = 0; m < n; m++) out.set(`${mic}:${from + m}`, [mic, from + m]);
+      }
+    }
+  }
+  return [...out.values()];
 }
 
 /**

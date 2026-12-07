@@ -59,6 +59,14 @@ export function keptPieces(total: number, ranges: readonly QuietRange[], gap: nu
  */
 export function toSource(pieces: readonly Piece[], frame: number): number {
   if (!pieces.length) return frame;
+  const p = pieces[pieceIndex(pieces, frame)];
+  if (frame < p.out) return p.src;
+  if (frame >= p.out + p.len) return p.src + p.len;
+  return p.src + (frame - p.out);
+}
+
+/** The last piece starting at or before `frame` (the first piece if none does). */
+function pieceIndex(pieces: readonly Piece[], frame: number): number {
   let lo = 0;
   let hi = pieces.length - 1;
   while (lo < hi) {
@@ -66,8 +74,23 @@ export function toSource(pieces: readonly Piece[], frame: number): number {
     if (pieces[mid].out <= frame) lo = mid;
     else hi = mid - 1;
   }
-  const p = pieces[lo];
-  if (frame < p.out) return p.src;
-  if (frame >= p.out + p.len) return p.src + p.len;
-  return p.src + (frame - p.out);
+  return lo;
+}
+
+/**
+ * Map a word's [start, end) in the packed audio back to the original, keeping it inside one piece: the
+ * pieces can be minutes apart in the original, so a word that runs on past its piece's end must not
+ * stretch across the stretch that was left out. A word starting in a gap belongs to the piece after it
+ * if most of it lies there.
+ */
+export function toSourceRange(pieces: readonly Piece[], start: number, end: number): [number, number] {
+  if (!pieces.length) return [start, Math.max(start, end)];
+  let i = pieceIndex(pieces, start);
+  const p = pieces[i];
+  const next = pieces[i + 1];
+  if (start >= p.out + p.len && next && end - next.out > next.out - start) i++;
+  const q = pieces[i];
+  const a = Math.min(q.src + q.len, q.src + Math.max(0, start - q.out));
+  const b = Math.min(q.src + q.len, q.src + Math.max(0, end - q.out));
+  return [a, Math.max(a, b)];
 }

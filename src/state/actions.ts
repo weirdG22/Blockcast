@@ -8,7 +8,8 @@ import {
   type BreathParams, type BumpParams, type Detection, type SilenceParams,
 } from "@/lib/analysis/detect";
 import type { TimelineFeatures } from "@/lib/analysis/features";
-import { DEFAULT_BLEED, detectBleed, isOwnSpeech, speakerActivity, transcribeQuiet, type BleedParams, type SpeakerMap } from "@/lib/analysis/speakers";
+import { DEFAULT_BLEED, detectBleed, duplicatePhrases, isOwnSpeech, speakerActivity, transcribeQuiet, type BleedParams, type MicWords, type SpeakerMap } from "@/lib/analysis/speakers";
+import { cleanWords } from "@/lib/transcription/clean";
 import type { QuietRange } from "@/lib/audio/quiet";
 import type { MasterOptions, MasterResult } from "@/lib/analysis/loudness";
 import type { ExportOptions } from "@/lib/audio/export";
@@ -487,7 +488,7 @@ export function detectFillers(padSeconds: number): Detection[] {
   for (const track of project.tracks) {
     for (const tr of Object.values(transcripts)) {
       if (!track.clips.some((c) => c.sourceId === tr.sourceId && c.channels.join(",") === tr.channels.join(","))) continue;
-      for (const w of tr.words) {
+      for (const w of cleanWords(tr.words, project.sampleRate)) {
         if (w.bleed || !isFillerWord(w.text)) continue;
         for (const r of sourceRangeToTimeline(track, tr.sourceId, w.start, w.end)) {
           out.push({
@@ -821,22 +822,41 @@ export async function markMicBleed(opts: { quiet?: boolean } = {}): Promise<numb
     return 0;
   }
   const next = { ...S().transcripts };
-  let hidden = 0;
+  const mics: (MicWords & { key: string; idx: number[] })[] = [];
   for (const [key, tr] of Object.entries(next)) {
     const track = project.tracks.find((t) => map.trackIds.includes(t.id) && t.clips.some((c) => transcriptKey(c.sourceId, c.channels) === key));
     if (!track) continue;
-    // Transcribed with the other people's talk left out: nothing to second-guess (word times can be a
-    // little off, which would make this check hide real words).
-    if (tr.separated) continue;
-    const words = tr.words.map((w) => {
+    // Transcribed with the other people's talk left out: no per-word check (word times can be a little
+    // off, which would make it hide real words). Only the duplicate-phrase check below applies.
+    if (!tr.separated) {
+      const words = tr.words.map((w) => {
+        const ranges = sourceRangeToTimeline(track, tr.sourceId, w.start, w.end);
+        // Words whose audio was cut can't be checked: keep their previous verdict.
+        const bleed = ranges.length ? !isOwnSpeech(map, track.id, ranges) : !!w.bleed;
+        return bleed === !!w.bleed ? w : { ...w, bleed: bleed || undefined };
+      });
+      next[key] = { ...tr, words };
+    }
+    // What's still shown, on the timeline, for the duplicate check.
+    const shown: { text: string; start: number; end: number; idx: number }[] = [];
+    for (const w of cleanWords(next[key].words.map((x, idx) => ({ ...x, idx })), project.sampleRate)) {
+      if (w.bleed) continue;
       const ranges = sourceRangeToTimeline(track, tr.sourceId, w.start, w.end);
-      // Words whose audio was cut can't be checked: keep their previous verdict.
-      const bleed = ranges.length ? !isOwnSpeech(map, track.id, ranges) : !!w.bleed;
-      if (bleed) hidden++;
-      return bleed === !!w.bleed ? w : { ...w, bleed: bleed || undefined };
-    });
-    next[key] = { ...tr, words };
+      if (ranges.length) shown.push({ text: w.text, start: ranges[0].start, end: ranges[ranges.length - 1].end, idx: w.idx });
+    }
+    shown.sort((a, b) => a.start - b.start); // rearranged clips can put words out of order
+    mics.push({ trackId: track.id, words: shown, key, idx: shown.map((w) => w.idx) });
   }
+  // The same phrase on two mics at once: hide the copy on the mic that only heard it.
+  const dupes = duplicatePhrases(map, mics);
+  for (const [m, w] of dupes) {
+    const { key, idx } = mics[m];
+    const words = next[key].words === S().transcripts[key]?.words ? [...next[key].words] : next[key].words;
+    words[idx[w]] = { ...words[idx[w]], bleed: true };
+    next[key] = { ...next[key], words };
+  }
+  let hidden = 0;
+  for (const tr of Object.values(next)) for (const w of tr.words) if (w.bleed) hidden++;
   useEditor.setState({ transcripts: next });
   await saveTranscripts();
   if (!opts.quiet) toast(`Checked who's talking: ${hidden} words hidden as mic bleed.`, "success");

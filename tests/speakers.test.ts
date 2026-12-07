@@ -78,6 +78,63 @@ describe("speaker activity", () => {
   });
 });
 
+/**
+ * Three gated mics (as on a RØDECaster), 50 s. A talks 0–20 s, B 20–40 s, C joins A for 10–13 s. Speech has
+ * syllables and a loud word every 2 s. Every mic hears the others 16 dB down; each channel's gate opens above
+ * -45 dB, holds open for 0.4 s after the last loud moment, and turns its input down 24 dB while closed.
+ * So bleed sits near the floor most of the time, but jumps to 16 dB below the talker on loud words and
+ * stays there for the gate's release, while the talker is already quieter again.
+ */
+function gatedScenario(): TimelineFeatures {
+  const count = sec(50);
+  const talking = [
+    (i: number) => i < sec(20),
+    (i: number) => i >= sec(20) && i < sec(40),
+    (i: number) => i >= sec(10) && i < sec(13),
+  ];
+  const voice = (k: number, i: number) => {
+    if (!talking[k](i)) return -120;
+    const t = i + k * 7;
+    const loud = t % sec(2) < sec(0.3);
+    return (loud ? -22 : -32) + (t % 25 < 18 ? 0 : -15);
+  };
+  const tracks = ["A", "B", "C"].map((id, k) => {
+    const out = new Float32Array(count);
+    let openUntil = -1;
+    for (let i = 0; i < count; i++) {
+      const input = powSum(-75, voice(k, i), ...[0, 1, 2].filter((u) => u !== k).map((u) => voice(u, i) - 16));
+      if (input > -45) openUntil = i + sec(0.4);
+      out[i] = i <= openUntil ? input : input - 24;
+    }
+    return { trackId: id, rmsDb: out, peakDb: out, zcr: new Float32Array(count), hfRatio: new Float32Array(count), lfRatio: new Float32Array(count) } as TrackFeatures;
+  });
+  return { hop: HOP, count, sampleRate: SR, tracks, mixRmsDb: tracks[0].rmsDb };
+}
+
+describe("speaker activity with gated mics", () => {
+  const map = speakerActivity(gatedScenario());
+  const share = (k: number, s0: number, s1: number) => {
+    let n = 0;
+    for (let i = sec(s0); i < sec(s1); i++) n += map.own[k][i];
+    return n / (sec(s1) - sec(s0));
+  };
+
+  it("doesn't take bleed through an opened gate for the listener's own speech", () => {
+    expect(share(1, 0, 20)).toBeLessThan(0.03);
+    expect(share(2, 0, 9.5)).toBeLessThan(0.03);
+    expect(share(2, 13.5, 20)).toBeLessThan(0.03);
+    expect(share(0, 20.5, 40)).toBeLessThan(0.03);
+    expect(share(2, 20.5, 40)).toBeLessThan(0.03);
+  });
+
+  it("still finds each talker, and both people when they talk at once", () => {
+    expect(share(0, 0, 20)).toBeGreaterThan(0.6);
+    expect(share(1, 20, 40)).toBeGreaterThan(0.6);
+    expect(share(0, 10, 13)).toBeGreaterThan(0.6);
+    expect(share(2, 10, 13)).toBeGreaterThan(0.6);
+  });
+});
+
 describe("applyQuiet", () => {
   it("silences ranges with fades, across buffer boundaries", async () => {
     const { applyQuiet } = await import("@/lib/audio/quiet");

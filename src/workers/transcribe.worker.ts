@@ -9,6 +9,7 @@ import { applyQuiet, type QuietRange } from "@/lib/audio/quiet";
 import { WavSource } from "@/lib/audio/source";
 import type { MediaHandle } from "@/lib/media/reader";
 import type { SourceMeta, TranscriptWord } from "@/lib/project/types";
+import { cleanWords } from "@/lib/transcription/clean";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -153,9 +154,9 @@ self.onmessage = async (e: MessageEvent<TranscribeRequest | { type: "cancel"; id
       pos += Math.round((cut / TARGET_SR) * sr);
       buf = buf.slice(cut);
       self.postMessage({ type: "progress", id, fraction: Math.min(1, pos / total), label: "Transcribing" });
-      self.postMessage({ type: "partial", id, words: words.slice(-200) });
+      self.postMessage({ type: "partial", id, words: cleanWords(words.slice(-200), sr) });
     }
-    self.postMessage({ type: "done", id, words });
+    self.postMessage({ type: "done", id, words: cleanWords(words, sr) });
   } catch (err) {
     self.postMessage({ type: "error", id, message: cancelled.has(id) ? "cancelled" : err instanceof Error ? err.message : String(err) });
   } finally {

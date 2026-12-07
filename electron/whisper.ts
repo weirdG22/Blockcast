@@ -11,7 +11,8 @@ import { createWriteStream, existsSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { keptPieces, toSource, type Piece } from "../src/lib/audio/quiet";
+import { keptPieces, toSourceRange, type Piece } from "../src/lib/audio/quiet";
+import { cleanWords } from "../src/lib/transcription/clean";
 import { binPath, runFfmpeg } from "./tools";
 
 export const WHISPER_MODELS = [
@@ -153,9 +154,11 @@ export function registerWhisper(ipc: IpcMain, pathForMediaUrl: (url: string) => 
       // Multitrack: leave out the stretches where someone else is talking (their bleed on this mic).
       const packed = req.quiet?.length ? await packWithout(wav, req.quiet) : undefined;
       if (packed && !packed.pieces.length) return { words: [] };
-      const toSrc = (ms: number) => {
-        const sec = packed ? toSource(packed.pieces, Math.round((ms / 1000) * packed.rate)) / packed.rate : ms / 1000;
-        return Math.round(sec * req.sampleRate);
+      const toSrc = (fromMs: number, toMs: number) => {
+        const [a, b] = packed
+          ? toSourceRange(packed.pieces, Math.round((fromMs / 1000) * packed.rate), Math.round((toMs / 1000) * packed.rate)).map((f) => f / packed.rate)
+          : [fromMs / 1000, toMs / 1000];
+        return { start: Math.round(a * req.sampleRate), end: Math.round(b * req.sampleRate) };
       };
 
       // 2) whisper.cpp, one word per segment.
@@ -164,6 +167,9 @@ export function registerWhisper(ipc: IpcMain, pathForMediaUrl: (url: string) => 
         "-m", modelPath(req.model), "-f", wav, "-t", String(threads),
         "-l", req.language || (req.model.endsWith(".en") ? "en" : "auto"),
         "-ml", "1", "-sow", "-oj", "-of", work, "-pp", "--prompt", FILLER_PROMPT,
+        // Don't write caption notes like [VIDEO PLAYBACK] or (music), or subtitle turn dashes (OpenAI's
+        // Whisper suppresses these by default; whisper.cpp only on request).
+        "-sns",
       ];
       await new Promise<void>((resolve, reject) => {
         const p = spawn(cli, args, { windowsHide: true, cwd: path.dirname(cli) });
@@ -185,10 +191,10 @@ export function registerWhisper(ipc: IpcMain, pathForMediaUrl: (url: string) => 
       const json = JSON.parse(await fsp.readFile(`${work}.json`, "utf8")) as {
         transcription?: { offsets: { from: number; to: number }; text: string }[];
       };
-      const words = (json.transcription ?? [])
-        .map((s) => ({ text: s.text.replace(/\s+$/, ""), start: toSrc(s.offsets.from), end: toSrc(s.offsets.to) }))
-        .filter((w) => w.text.trim() && !/^\[.*\]$/.test(w.text.trim()))
+      const raw = (json.transcription ?? [])
+        .map((s) => ({ text: s.text.replace(/\s+$/, ""), ...toSrc(s.offsets.from, s.offsets.to) }))
         .map((w) => ({ ...w, text: w.text.startsWith(" ") ? w.text : ` ${w.text}` }));
+      const words = cleanWords(raw, req.sampleRate);
       progress(1, "Transcribing");
       return { words };
     } catch (err) {

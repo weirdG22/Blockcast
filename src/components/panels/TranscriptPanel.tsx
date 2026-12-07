@@ -56,6 +56,8 @@ export function TranscriptPanel() {
   const multitrack = project.tracks.filter((t) => t.clips.length).length > 1;
   const hasOlder = Object.values(transcripts).some((t) => !t.separated);
   const paras = useMemo(() => paragraphs(words, sr), [words, sr]);
+  // Words are listed turn by turn, so for finding the word under the playhead keep them in time order too.
+  const byStart = useMemo(() => words.map((_, i) => i).sort((a, b) => words[a].start - words[b].start), [words]);
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [] as number[];
@@ -82,10 +84,10 @@ export function TranscriptPanel() {
       const pos = getEngine().player.position();
       let el: HTMLElement | null = null;
       if (pos !== null && words.length) {
-        let lo = 0, hi = words.length - 1, found = -1;
+        let lo = 0, hi = byStart.length - 1, found = -1;
         while (lo <= hi) {
           const mid = (lo + hi) >> 1;
-          if (words[mid].start <= pos) { found = mid; lo = mid + 1; } else hi = mid - 1;
+          if (words[byStart[mid]].start <= pos) { found = byStart[mid]; lo = mid + 1; } else hi = mid - 1;
         }
         if (found >= 0 && pos <= words[found].end + sr * 0.3) el = listRef.current?.querySelector(`[data-i="${found}"]`) ?? null;
       }
@@ -103,15 +105,20 @@ export function TranscriptPanel() {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [words, sr]);
+  }, [words, byStart, sr]);
+
+  /** The audio covered by words a..b of the list (turn order, so not always in time order). */
+  const spanOf = (a: number, b: number) => {
+    const list = words.slice(Math.min(a, b), Math.max(a, b) + 1);
+    return list.reduce((r, w) => ({ start: Math.min(r.start, w.start), end: Math.max(r.end, w.end) }), { start: Infinity, end: -Infinity });
+  };
 
   const selRange = sel ? { a: Math.min(sel.a, sel.b), b: Math.max(sel.a, sel.b) } : null;
 
   const clickWord = (i: number, shift: boolean) => {
     const next = shift && sel ? { a: sel.a, b: i } : { a: i, b: i };
     setSel(next);
-    const a = Math.min(next.a, next.b), b = Math.max(next.a, next.b);
-    setSelection({ start: words[a].start, end: words[b].end });
+    setSelection(spanOf(next.a, next.b));
     if (!shift) seekTo(words[i].start);
   };
 
@@ -129,8 +136,9 @@ export function TranscriptPanel() {
     setMatchIdx(idx);
     const i = matches[idx];
     const n = Math.max(1, query.trim().split(/\s+/).length);
-    setSel({ a: i, b: Math.min(words.length - 1, i + n - 1) });
-    setSelection({ start: words[i].start, end: words[Math.min(words.length - 1, i + n - 1)].end });
+    const last = Math.min(words.length - 1, i + n - 1);
+    setSel({ a: i, b: last });
+    setSelection(spanOf(i, last));
     zoomToRange(words[i].start - sr * 4, words[i].end + sr * 4);
     listRef.current?.querySelector(`[data-i="${i}"]`)?.scrollIntoView({ block: "center" });
   };
@@ -140,13 +148,15 @@ export function TranscriptPanel() {
     if (fmt === "txt") {
       out = paras.map((p) => `[${fmtClock(p.start / sr, false)}] ${p.trackName}: ${p.words.map((x) => x.w.text.trim()).join(" ")}`).join("\n\n");
     } else {
-      // ~7-word cues
-      let n = 1;
-      for (let i = 0; i < words.length; i += 7) {
-        const chunk = words.slice(i, i + 7);
-        const sep = fmt === "srt" ? "," : ".";
-        out += `${fmt === "srt" ? `${n++}\n` : ""}${srtTime(chunk[0].start / sr, sep)} --> ${srtTime(chunk[chunk.length - 1].end / sr, sep)}\n${chunk.map((w) => w.text.trim()).join(" ")}\n\n`;
-      }
+      // ~7-word cues within each speaker's turn, in time order (cues may overlap when people talk at once).
+      const cues: TimelineWord[][] = [];
+      for (const p of paras) for (let i = 0; i < p.words.length; i += 7) cues.push(p.words.slice(i, i + 7).map((x) => x.w));
+      cues.sort((a, b) => a[0].start - b[0].start);
+      const sep = fmt === "srt" ? "," : ".";
+      cues.forEach((chunk, n) => {
+        const end = Math.max(...chunk.map((w) => w.end));
+        out += `${fmt === "srt" ? `${n + 1}\n` : ""}${srtTime(chunk[0].start / sr, sep)} --> ${srtTime(end / sr, sep)}\n${chunk.map((w) => w.text.trim()).join(" ")}\n\n`;
+      });
     }
     downloadBlob(new Blob([out], { type: "text/plain" }), `${project.name}.${fmt}`);
   };
@@ -190,12 +200,13 @@ export function TranscriptPanel() {
               Each mic is transcribed without the stretches where someone else is talking, so every word appears once,
               under the person who said it. When people talk over each other, both keep their words.
             </p>
-            {words.length > 0 && !transcribing && hasOlder && (
-              <div className="flex flex-wrap items-center gap-2 text-warn">
+            {words.length > 0 && !transcribing && (
+              <div className={cx("flex flex-wrap items-center gap-2", hasOlder && "text-warn")}>
                 <span>
-                  Made before mic separation{bleedCount ? `: ${bleedCount} words hidden as bleed` : ""}. Redo for the best result, or
+                  {hasOlder ? "Made before mic separation" : "Separated by mic"}
+                  {bleedCount ? `: ${bleedCount} words hidden as bleed` : ""}.{hasOlder ? " Redo for the best result, or" : ""}
                 </span>
-                <button className="text-accent hover:underline" title="Hide words each mic only picked up from someone else" onClick={() => void markMicBleed()}>
+                <button className="text-accent hover:underline" title="Hide words a mic only picked up from someone else, including phrases two mics both transcribed" onClick={() => void markMicBleed()}>
                   check for bleed
                 </button>
                 {bleedCount > 0 && (

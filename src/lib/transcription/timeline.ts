@@ -4,6 +4,7 @@
  */
 import { sourceRangeToTimeline } from "@/lib/project/ops";
 import type { Project, Transcript } from "@/lib/project/types";
+import { cleanWords } from "./clean";
 
 export interface TimelineWord {
   key: string;
@@ -32,7 +33,7 @@ export function timelineWords(project: Project, transcripts: Record<string, Tran
     for (const key of keys) {
       const tr = transcripts[key];
       if (!tr) continue;
-      tr.words.forEach((w, i) => {
+      cleanWords(tr.words, project.sampleRate).forEach((w, i) => {
         if (w.bleed && !opts.showBleed) return;
         const ranges = sourceRangeToTimeline(track, tr.sourceId, w.start, w.end);
         if (!ranges.length) return;
@@ -62,5 +63,31 @@ export function timelineWords(project: Project, transcripts: Record<string, Tran
     if (di < 0) dedup.push(w);
     else if (dedup[di].bleed && !w.bleed) dedup[di] = w;
   }
-  return dedup;
+  return byTurns(dedup, project.sampleRate);
+}
+
+/** A pause longer than this ends a person's turn. */
+const TURN_GAP_S = 0.7;
+
+/**
+ * Order words turn by turn: each person's words up to a pause stay together, and turns are ordered by when
+ * they start. When people talk over each other (or word times are a little off between mics), the
+ * transcript then reads as alternating sentences instead of alternating single words. Expects words
+ * sorted by start; each track's own words stay in time order.
+ */
+export function byTurns<W extends { trackId: string; start: number; end: number }>(words: readonly W[], sampleRate: number): W[] {
+  const turns: W[][] = [];
+  const open = new Map<string, { words: W[]; end: number }>();
+  for (const w of words) {
+    const cur = open.get(w.trackId);
+    if (cur && w.start - cur.end <= TURN_GAP_S * sampleRate) {
+      cur.words.push(w);
+      cur.end = Math.max(cur.end, w.end);
+    } else {
+      const t = { words: [w], end: w.end };
+      turns.push(t.words);
+      open.set(w.trackId, t);
+    }
+  }
+  return turns.flat();
 }
