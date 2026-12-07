@@ -79,7 +79,7 @@ jobs:
           fi
           codesign --verify --deep --strict --verbose=2 "$APP"
           xcrun stapler validate "$APP"
-          codesign -dv "$APP" 2>&1 | grep -q '^Authority=Developer ID Application' || { echo "::error title=macOS signing::Not signed with a Developer ID certificate"; exit 1; }
+          codesign -dvv "$APP" 2>&1 | grep -q '^Authority=Developer ID Application' || { echo "::error title=macOS signing::Not signed with a Developer ID certificate"; exit 1; }
           GK="$(spctl --assess --type execute -vv "$APP" 2>&1 | tr '\n' ' ')"
           echo "$GK" | grep -q 'accepted' || { echo "::error title=macOS signing::Gatekeeper rejected the app: $GK"; exit 1; }
           echo "::notice title=macOS signing::Developer ID signed, notarized and stapled; Gatekeeper accepts it ($(echo "$GK" | grep -o 'source=[^ ]*'))"
