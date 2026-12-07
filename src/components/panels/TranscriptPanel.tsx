@@ -180,17 +180,23 @@ export function TranscriptPanel() {
             <Select value={language} onChange={setLanguage} options={[{ value: "en", label: "English" }, { value: "", label: "Auto-detect" }, { value: "es", label: "Spanish" }, { value: "fr", label: "French" }, { value: "de", label: "German" }]} />
           </Field>
         </div>
-        <div className="flex gap-2">
+        {/* Lined up with the Model / Language columns above. */}
+        <div className="grid grid-cols-2 gap-2">
           <Button
             variant="primary"
+            className="w-full"
             disabled={!provider.available || transcribing || (!untranscribed.length && words.length > 0)}
             onClick={() => void transcribeTracks({ providerId, model, language: language || undefined })}
           >
             {transcribing ? "Transcribing…" : untranscribed.length ? `Transcribe ${untranscribed.length} track${untranscribed.length === 1 ? "" : "s"}` : "All tracks transcribed"}
           </Button>
           {words.length > 0 && !transcribing && (
-            <Button size="sm" variant="ghost" onClick={() => confirm("Re-transcribe every track?") && void transcribeTracks({ providerId, model, language: language || undefined, force: true })}>
-              Redo
+            <Button
+              className="w-full"
+              title="Transcribe every track again. Each track keeps its current transcript until its new one is ready."
+              onClick={() => confirm("Re-transcribe every track? Each track keeps its current transcript until its new one is ready.") && void transcribeTracks({ providerId, model, language: language || undefined, force: true })}
+            >
+              Redo all tracks
             </Button>
           )}
         </div>
